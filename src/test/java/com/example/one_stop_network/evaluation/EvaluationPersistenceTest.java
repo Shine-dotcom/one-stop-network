@@ -1,0 +1,59 @@
+package com.example.one_stop_network.evaluation;
+
+import com.example.one_stop_network.auth.entity.User;
+import com.example.one_stop_network.auth.repository.UserRepository;
+import com.example.one_stop_network.evaluation.domain.*;
+import com.example.one_stop_network.evaluation.submission.EvaluationSubmissionService;
+import com.example.one_stop_network.evaluation.submission.EvaluationSubmissionService.*;
+import com.example.one_stop_network.evaluation.repository.*;
+import com.example.one_stop_network.evaluation.material.*;
+import com.example.one_stop_network.security.*;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.mock.web.MockMultipartFile;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Set;
+import java.util.UUID;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import javax.imageio.ImageIO;
+import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest
+@Transactional
+class EvaluationPersistenceTest {
+    @Autowired UserRepository users;
+    @Autowired EvaluationSubmissionService service;
+    @Autowired EvaluationMaterialService materials;
+    @Autowired EvaluationMaterialRepository materialRepository;
+    @Autowired EvaluationSubmissionRepository submissions;
+    @Autowired EvaluationAuditRepository audits;
+    @MockitoBean CurrentUserResolver currentUser;
+
+    @Test void persistsReviewHistoryAndDeletesMaterialsWithSubmissionAtomically() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        var user = new User(); user.setUsername("eval-test-" + suffix); user.setPassword("test-only");
+        user.setDisplayName("事务测试"); user.setAuthorities("ROLE_ADMIN"); user = users.saveAndFlush(user);
+        when(currentUser.requireCurrentUser()).thenReturn(new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), Set.of("ROLE_ADMIN")));
+        var student = service.saveStudent(null, new StudentInput(user.getId(), "T-"+suffix, "C-"+suffix, false));
+        var period = service.savePeriod(null, new PeriodInput("2026-2027", student.getClassName(), Instant.now().minusSeconds(60), Instant.now().plusSeconds(3600), true));
+        var row = service.saveSubmission(null, new SubmissionInput(student.getId(), period.getId(), EvaluationCategory.MORAL, "测试申报", "说明"));
+        service.review(row.getId(), new ReviewInput(ReviewStatus.APPROVED, new BigDecimal("2.5000"), null));
+        var image = new BufferedImage(100,100,BufferedImage.TYPE_INT_RGB);
+        var bytes = new ByteArrayOutputStream(); ImageIO.write(image,"png",bytes);
+        var material = materials.upload(row.getId(), new MockMultipartFile("file","test.png","image/png",bytes.toByteArray()));
+        assertEquals(ReviewStatus.PENDING, submissions.findById(row.getId()).orElseThrow().getStatus());
+        assertNull(submissions.findById(row.getId()).orElseThrow().getApprovedScore());
+        assertTrue(materialRepository.existsById(material.id()));
+        service.delete(row.getId());
+        submissions.flush(); materialRepository.flush();
+        assertFalse(submissions.existsById(row.getId()));
+        assertFalse(materialRepository.existsById(material.id()));
+        assertTrue(audits.findBySubmissionIdOrderByCreatedAtAsc(row.getId()).stream().anyMatch(a -> "DELETED".equals(a.getAction())));
+    }
+}
