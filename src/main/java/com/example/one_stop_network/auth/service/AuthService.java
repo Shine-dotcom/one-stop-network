@@ -1,0 +1,104 @@
+package com.example.one_stop_network.auth.service;
+
+import com.example.one_stop_network.auth.dto.AuthUserView;
+import com.example.one_stop_network.auth.dto.LoginRequest;
+import com.example.one_stop_network.auth.entity.User;
+import com.example.one_stop_network.auth.repository.UserRepository;
+import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.news.enums.RoleType;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * 认证服务：账号密码登录（BCrypt 校验），登录态写入 HTTP Session（Redis）。
+ */
+@Service
+public class AuthService {
+
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final HttpSessionSecurityContextRepository securityContextRepository;
+
+    public AuthService(UserRepository userRepository,
+                       PasswordEncoder passwordEncoder,
+                       HttpSessionSecurityContextRepository securityContextRepository) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.securityContextRepository = securityContextRepository;
+    }
+
+    public AuthUserView login(LoginRequest req, HttpServletRequest request, HttpServletResponse response) {
+        if (req == null || req.username() == null || req.password() == null) {
+            throw BizException.badRequest("请输入账号和密码");
+        }
+        User user = userRepository.findByUsername(req.username().trim())
+                .orElseThrow(() -> BizException.unauthorized("账号或密码错误"));
+        if (!Boolean.TRUE.equals(user.getEnabled())
+                || !passwordEncoder.matches(req.password(), user.getPassword())) {
+            throw BizException.unauthorized("账号或密码错误");
+        }
+
+        List<GrantedAuthority> authorities = parseAuthorities(user.getAuthorities());
+        Authentication authentication = UsernamePasswordAuthenticationToken
+                .authenticated(user.getUsername(), null, authorities);
+
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(authentication);
+        SecurityContextHolder.setContext(context);
+        securityContextRepository.saveContext(context, request, response);
+
+        return toView(user);
+    }
+
+    public AuthUserView currentUser(Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            throw BizException.unauthorized("未登录");
+        }
+        User user = userRepository.findByUsername(authentication.getName())
+                .orElseThrow(() -> BizException.unauthorized("账号不存在"));
+        return toView(user);
+    }
+
+    private List<GrantedAuthority> parseAuthorities(String raw) {
+        return Arrays.stream(raw.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .map(SimpleGrantedAuthority::new)
+                .map(GrantedAuthority.class::cast)
+                .toList();
+    }
+
+    private AuthUserView toView(User user) {
+        List<String> authorities = Arrays.stream(user.getAuthorities().split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
+        List<String> labels = new ArrayList<>();
+        for (String authority : authorities) {
+            String label = authority;
+            for (RoleType role : RoleType.values()) {
+                if (role.authority().equals(authority)) {
+                    label = role.getLabel();
+                    break;
+                }
+            }
+            labels.add(label);
+        }
+        String name = user.getDisplayName();
+        String avatar = name == null || name.isEmpty() ? "?" : name.substring(0, 1);
+        return new AuthUserView(user.getId(), user.getUsername(), name, authorities, labels, avatar);
+    }
+}
