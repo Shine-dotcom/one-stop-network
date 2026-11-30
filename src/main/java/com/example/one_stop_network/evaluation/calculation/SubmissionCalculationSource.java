@@ -44,7 +44,7 @@ public class SubmissionCalculationSource implements CalculationSource {
     }
     @Override public List<ApprovedRecord> approvedRecords(Scope scope,Long studentId) {
         return periodsFor(scope).stream()
-                .flatMap(p->submissions.findByPeriodIdAndStudentIdAndStatus(p.getId(),studentId,ReviewStatus.APPROVED).stream())
+                .flatMap(p->submissions.findActiveByPeriodIdAndStudentIdAndStatus(p.getId(),studentId,ReviewStatus.APPROVED).stream())
                 .map(r->new ApprovedRecord(r.getId(),r.getCategory()==EvaluationCategory.PHYSICAL_MENTAL?Category.PHYSICAL:Category.valueOf(r.getCategory().name()),r.getApprovedScore())).toList();
     }
     @Override public Set<ChangedStudent> changedStudents(Instant start,Instant end) {
@@ -53,15 +53,16 @@ public class SubmissionCalculationSource implements CalculationSource {
             if(a.getStudentId()!=null && a.getPeriodId()!=null && !archived(a.getPeriodId())) result.add(new ChangedStudent(scope(a.getPeriodId()),a.getStudentId()));
         return result;
     }
-    /** 待审核与退回修改均为未完结记录，阻断或按不计分口径处理由调用方策略决定。 */
+    /** 待审核、审核中与退回补充均为未完结记录，阻断或按不计分口径处理由调用方策略决定。 */
     @Override public long pendingCount(Scope scope) {
-        return periodsFor(scope).stream().mapToLong(p->submissions.findByPeriodId(p.getId()).stream()
-                .filter(s->s.getStatus()==ReviewStatus.PENDING||s.getStatus()==ReviewStatus.REJECTED).count()).sum();
+        return periodsFor(scope).stream().mapToLong(p->submissions.findActiveByPeriodId(p.getId()).stream()
+                .filter(s->s.getStatus()==ReviewStatus.PENDING||s.getStatus()==ReviewStatus.IN_REVIEW
+                        ||s.getStatus()==ReviewStatus.RETURNED).count()).sum();
     }
     @Override public Optional<Long> lastReviewerId(Scope scope,Long studentId) {
         Long reviewer=null;
         for(EvaluationPeriod p:periodsFor(scope))
-            for(EvaluationSubmission s:submissions.findByPeriodIdAndStudentId(p.getId(),studentId))
+            for(EvaluationSubmission s:submissions.findActiveByPeriodIdAndStudentId(p.getId(),studentId))
                 for(EvaluationAudit a:audits.findBySubmissionIdOrderByCreatedAtAsc(s.getId()))
                     if("REVIEWED".equals(a.getAction()) && a.getActorUserId()!=null) reviewer=a.getActorUserId();
         return Optional.ofNullable(reviewer);

@@ -43,6 +43,8 @@ public class EvaluationController {
     @PostMapping("/notifications/read-all") public void readAllNotifications() { periodService.markAllNotificationsRead(); }
 
     @GetMapping("/submissions") public List<EvaluationSubmission> submissions(@RequestParam Long periodId) { return service.listSubmissions(periodId); }
+    /** 驳回、退回补充、标记无效可选的预设常见原因。 */
+    @GetMapping("/submissions/rejection-reasons") public List<EvaluationSubmissionService.RejectionReasonOption> rejectionReasons() { return service.rejectionReasons(); }
     /** 提交前软提醒：只返回同类别/同事项的已有申报，不拦截提交。 */
     @GetMapping("/submissions/duplicate-hint")
     public DuplicateHint duplicateHint(@RequestParam Long studentId, @RequestParam Long periodId,
@@ -53,8 +55,21 @@ public class EvaluationController {
     @GetMapping("/submissions/{id}") public EvaluationSubmission submission(@PathVariable Long id) { return service.requireReadableSubmission(id); }
     @PostMapping("/submissions") public EvaluationSubmission create(@RequestBody SubmissionInput input) { return service.saveSubmission(null,input); }
     @PutMapping("/submissions/{id}") public EvaluationSubmission update(@PathVariable Long id,@RequestBody SubmissionInput input) { return service.saveSubmission(id,input); }
+    @PostMapping("/submissions/{id}/review/start") public EvaluationSubmission startReview(@PathVariable Long id) { return service.startReview(id); }
+    /** 审核人撤回审核：审核中 → 待审核，必须或默认记录撤回原因。 */
+    @PostMapping("/submissions/{id}/review/withdraw")
+    public EvaluationSubmission withdrawReview(@PathVariable Long id,
+            @RequestBody(required = false) Map<String, String> body) {
+        return service.withdrawReview(id, body == null ? null : body.get("reason"));
+    }
     @PutMapping("/submissions/{id}/review") public EvaluationSubmission review(@PathVariable Long id,@RequestBody ReviewInput input) { return service.review(id,input); }
-    @PostMapping("/submissions/batch-review") public List<EvaluationSubmission> batch(@RequestBody BatchReviewInput input) { return service.batchReview(input); }
-    @DeleteMapping("/submissions/{id}") public void delete(@PathVariable Long id) { service.delete(id); }
+    @PostMapping("/submissions/batch-review") public BatchReviewResult batch(@RequestBody BatchReviewInput input) { return service.batchReview(input); }
+    /** 删除申报为软删除：reason 必填，内容、材料与审计历史物理保留。 */
+    @DeleteMapping("/submissions/{id}") public void delete(@PathVariable Long id,@RequestParam String reason) { service.delete(id,reason); }
     @GetMapping("/submissions/{id}/audit") public List<EvaluationAudit> audit(@PathVariable Long id) { return service.auditTrail(id); }
+    /** 单条申报的完整状态流转链（学生仅本人，审核人与管理员按权限查看）。 */
+    @GetMapping("/submissions/{id}/transitions")
+    public List<SubmissionTransitionView> transitions(@PathVariable Long id) {
+        return service.transitions(id).stream().map(SubmissionTransitionView::from).toList();
+    }
 }

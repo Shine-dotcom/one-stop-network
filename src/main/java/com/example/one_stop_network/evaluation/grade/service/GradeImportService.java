@@ -1,6 +1,7 @@
 package com.example.one_stop_network.evaluation.grade.service;
 
 import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.evaluation.audit.*;
 import com.example.one_stop_network.evaluation.domain.EvaluationAudit;
 import com.example.one_stop_network.evaluation.domain.EvaluationStudent;
 import com.example.one_stop_network.evaluation.grade.domain.EvaluationCourseGrade;
@@ -83,13 +84,15 @@ public class GradeImportService {
     private final EvaluationStudentRepository students;
     private final EvaluationAuditRepository audits;
     private final EvaluationAccess access;
+    private final EvaluationAuditService auditLog;
     private final GradeSheetParser parser = new GradeSheetParser();
 
     public GradeImportService(EvaluationGradeImportRepository imports, EvaluationCourseGradeRepository courseGrades,
                               EvaluationStudentGradeRepository studentGrades, EvaluationStudentRepository students,
-                              EvaluationAuditRepository audits, EvaluationAccess access) {
+                              EvaluationAuditRepository audits, EvaluationAccess access,
+                              EvaluationAuditService auditLog) {
         this.imports = imports; this.courseGrades = courseGrades; this.studentGrades = studentGrades;
-        this.students = students; this.audits = audits; this.access = access;
+        this.students = students; this.audits = audits; this.access = access; this.auditLog = auditLog;
     }
 
     @Transactional
@@ -160,6 +163,12 @@ public class GradeImportService {
 
         audit("GRADE_IMPORTED", "importId=" + batch.getId() + " file=" + filename + " rows=" + batch.getTotalRows()
                 + " valid=" + batch.getValidRows() + " errors=" + batch.getErrorRows());
+        auditLog.record(AuditEntry.of(AuditOperation.GRADE_IMPORTED)
+                .object(AuditObjectType.GRADE_IMPORT, batch.getId())
+                .academicYear(year)
+                .after(AuditSnapshots.json(AuditSnapshots.gradeImport(batch)))
+                .reason("辅导员导入班级成绩文件")
+                .remark("文件=" + filename + "；有效行=" + batch.getValidRows() + "；错误行=" + batch.getErrorRows()));
         return detail(batch.getId());
     }
 
@@ -170,11 +179,20 @@ public class GradeImportService {
         if (batch.getStatus() == GradeImportStatus.FAILED)
             throw BizException.badRequest("解析失败的批次不能确认，请重新上传");
         if (batch.getStatus() != GradeImportStatus.CONFIRMED) {
+            var before = AuditSnapshots.gradeImport(batch);
             batch.setStatus(GradeImportStatus.CONFIRMED);
             batch.setConfirmedAt(Instant.now());
             imports.save(batch);
             audit("GRADE_CONFIRMED", "importId=" + id + " scope=" + batch.getAcademicYear() + " · "
                     + batch.getClassName() + " · " + batch.getTerm());
+            var after = AuditSnapshots.gradeImport(batch);
+            auditLog.record(AuditEntry.of(AuditOperation.GRADE_CONFIRMED)
+                    .object(AuditObjectType.GRADE_IMPORT, id)
+                    .academicYear(batch.getAcademicYear())
+                    .before(AuditSnapshots.json(before)).after(AuditSnapshots.json(after))
+                    .changes(AuditSnapshots.diff(before, after))
+                    .reason("辅导员确认成绩批次，作为建周期前基础数据")
+                    .remark("范围=" + batch.getAcademicYear() + " · " + batch.getClassName() + " · " + batch.getTerm()));
         }
         return detail(id);
     }
@@ -184,8 +202,8 @@ public class GradeImportService {
         access.requirePeriodAdmin();
         List<EvaluationGradeImport> rows;
         if (academicYear != null && !academicYear.isBlank() && className != null && !className.isBlank())
-            rows = imports.findByAcademicYearAndClassNameOrderByCreatedAtDescIdDesc(academicYear.trim(), className.trim());
-        else rows = imports.findTop100ByOrderByCreatedAtDescIdDesc();
+            rows = imports.findActiveByScope(academicYear.trim(), className.trim());
+        else rows = imports.findActive(org.springframework.data.domain.PageRequest.of(0, 100));
         return rows.stream().map(ImportView::from).toList();
     }
 
@@ -193,6 +211,7 @@ public class GradeImportService {
     public Detail detail(Long id) {
         access.requirePeriodAdmin();
         EvaluationGradeImport batch = imports.findById(id).orElseThrow(() -> BizException.notFound("成绩导入批次"));
+        if (batch.isDeleted()) throw BizException.notFound("成绩导入批次");
         List<CourseGradeView> errors = courseGrades.findByImportIdOrderByRowNumberAsc(id).stream()
                 .filter(item -> !item.isIncluded())
                 .map(CourseGradeView::from)
@@ -204,15 +223,28 @@ public class GradeImportService {
     }
 
     @Transactional
-    public void delete(Long id) {
+    public void delete(Long id, String reason) {
         access.requirePeriodAdmin();
         EvaluationGradeImport batch = imports.findById(id).orElseThrow(() -> BizException.notFound("成绩导入批次"));
+        if (batch.isDeleted()) throw BizException.notFound("成绩导入批次");
         if (batch.getStatus() == GradeImportStatus.CONFIRMED)
             throw BizException.badRequest("已确认的成绩批次不可删除，请重新导入新版本");
-        courseGrades.deleteByImportId(id);
-        studentGrades.deleteByImportId(id);
-        imports.delete(batch);
-        audit("GRADE_DELETED", "importId=" + id + " file=" + batch.getOriginalFilename());
+        String why = text(reason, 1000, "删除原因");
+        var before = AuditSnapshots.gradeImport(batch);
+        batch.setDeleted(true);
+        batch.setDeletedAt(Instant.now());
+        batch.setDeletedBy(access.current().id());
+        batch.setDeleteReason(why);
+        imports.save(batch);
+        var after = AuditSnapshots.gradeImport(batch);
+        audit("GRADE_DELETED", "importId=" + id + " file=" + batch.getOriginalFilename() + " reason=" + why);
+        auditLog.record(AuditEntry.of(AuditOperation.DELETE_GRADE_IMPORT)
+                .object(AuditObjectType.GRADE_IMPORT, id)
+                .academicYear(batch.getAcademicYear())
+                .before(AuditSnapshots.json(before)).after(AuditSnapshots.json(after))
+                .changes(AuditSnapshots.diff(before, after))
+                .reason(why)
+                .remark("成绩批次软删除，课程行与学生汇总物理保留"));
     }
 
     @Transactional(readOnly = true)
@@ -221,8 +253,8 @@ public class GradeImportService {
         String year = text(academicYear, 32, "学年");
         String clazz = text(className, 128, "班级");
         String normalizedTerm = term(term);
-        var latest = imports.findFirstByAcademicYearAndClassNameAndTermAndStatusOrderByCreatedAtDescIdDesc(
-                year, clazz, normalizedTerm, GradeImportStatus.CONFIRMED);
+        var latest = imports.findActiveLatest(year, clazz, normalizedTerm, GradeImportStatus.CONFIRMED,
+                org.springframework.data.domain.PageRequest.of(0, 1)).stream().findFirst();
         if (latest.isEmpty()) return new Precheck(false, null, "NONE", 0, null);
         List<EvaluationStudentGrade> summaries = studentGrades.findByImportIdOrderByStudentNumberAsc(latest.get().getId());
         BigDecimal average = summaries.isEmpty() ? null : summaries.stream()

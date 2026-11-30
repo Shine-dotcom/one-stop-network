@@ -1,5 +1,6 @@
 package com.example.one_stop_network.evaluation.calculation;
 
+import com.example.one_stop_network.evaluation.export.EvaluationSubmissionExportService;
 import com.example.one_stop_network.evaluation.security.EvaluationAccess;
 import com.example.one_stop_network.evaluation.repository.EvaluationStudentRepository;
 import com.example.one_stop_network.common.exception.BizException;
@@ -20,11 +21,14 @@ public class CalculationController {
     private final EvaluationStudentRepository students;
     private final CalculationLogRepository logs;
     private final ScoreRevisionRepository revisions;
+    private final EvaluationSubmissionExportService exportService;
     public CalculationController(CalculationService service, CalculationTaskService taskService, CalculationTaskRepository tasks,
                                  CalculationHeadRepository heads, EvaluationAccess access, EvaluationStudentRepository students,
-                                 CalculationLogRepository logs, ScoreRevisionRepository revisions) {
+                                 CalculationLogRepository logs, ScoreRevisionRepository revisions,
+                                 EvaluationSubmissionExportService exportService) {
         this.service=service;this.taskService=taskService;this.tasks=tasks;this.heads=heads;
         this.access=access;this.students=students;this.logs=logs;this.revisions=revisions;
+        this.exportService=exportService;
     }
 
     /** 手动重算（异步入队）。type=FULL 或 INCREMENTAL_PREVIEW；必须二次确认。 */
@@ -138,6 +142,8 @@ public class CalculationController {
         var scope=new CalculationSource.Scope(academicYear,classCode);
         List<ScoreSnapshot> result=service.results(scope);
         service.audit("EXPORT_CSV",scope,result.isEmpty()?null:result.get(0).generation,0,"rows="+result.size(),false,access.current().id());
+        exportService.recordLegacyExport("SCORE_LIST_CSV","学年="+academicYear+"；班级="+classCode,
+                "学生ID、学号、五项分数、总分、名次、参评标注",result.size(),"assessment-scores.csv");
         StringBuilder csv=new StringBuilder("\uFEFFstudentId,studentNumber,moral,academic,physical,aesthetic,labor,total,rank,participating\r\n");
         for(ScoreSnapshot s:result) csv.append(s.studentId).append(',').append(s.studentNumber).append(',').append(s.moral.toPlainString()).append(',').append(s.academic.toPlainString()).append(',').append(s.physical.toPlainString()).append(',').append(s.aesthetic.toPlainString()).append(',').append(s.labor.toPlainString()).append(',').append(s.total.toPlainString()).append(',').append(s.classRank).append(',').append(s.isParticipating()).append("\r\n");
         return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=assessment-scores.csv").contentType(new MediaType("text","csv",StandardCharsets.UTF_8)).body(csv.toString().getBytes(StandardCharsets.UTF_8));

@@ -2,11 +2,13 @@ package com.example.one_stop_network.evaluation.material;
 
 import com.example.one_stop_network.auth.repository.UserRepository;
 import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.evaluation.audit.*;
 import com.example.one_stop_network.evaluation.domain.EvaluationSubmission;
 import com.example.one_stop_network.evaluation.domain.ReviewStatus;
 import com.example.one_stop_network.evaluation.repository.EvaluationPeriodRepository;
 import com.example.one_stop_network.evaluation.repository.EvaluationStudentRepository;
 import com.example.one_stop_network.evaluation.repository.EvaluationSubmissionRepository;
+import com.example.one_stop_network.evaluation.security.EvaluationAccess;
 import com.example.one_stop_network.evaluation.submission.EvaluationSubmissionService;
 import com.example.one_stop_network.evaluation.submission.SubmissionDeletingEvent;
 import org.springframework.beans.factory.annotation.Value;
@@ -53,6 +55,8 @@ public class EvaluationMaterialService {
     private final EvaluationPeriodRepository periods;
     private final EvaluationSubmissionRepository submissionRepository;
     private final UserRepository users;
+    private final EvaluationAccess access;
+    private final EvaluationAuditService auditLog;
     private final ApplicationEventPublisher events;
 
     @Value("${evaluation.material.duplicate-threshold:0.95}")
@@ -61,7 +65,8 @@ public class EvaluationMaterialService {
     public EvaluationMaterialService(EvaluationMaterialRepository repository, EvaluationSubmissionService submissions,
                                      WatermarkStyleService styles, EvaluationStudentRepository students,
                                      EvaluationPeriodRepository periods, EvaluationSubmissionRepository submissionRepository,
-                                     UserRepository users, ApplicationEventPublisher events) {
+                                     UserRepository users, EvaluationAccess access, EvaluationAuditService auditLog,
+                                     ApplicationEventPublisher events) {
         this.repository = repository;
         this.submissions = submissions;
         this.styles = styles;
@@ -69,6 +74,8 @@ public class EvaluationMaterialService {
         this.periods = periods;
         this.submissionRepository = submissionRepository;
         this.users = users;
+        this.access = access;
+        this.auditLog = auditLog;
         this.events = events;
     }
 
@@ -84,7 +91,7 @@ public class EvaluationMaterialService {
         EvaluationSubmission submission = submissions.requireWritableSubmission(submissionId);
         if (file == null || file.isEmpty() || file.getSize() > MAX_BYTES)
             throw BizException.badRequest("材料大小应在 1 字节至 10MB 之间");
-        if (repository.countBySubmissionId(submissionId) >= MAX_PER_SUBMISSION)
+        if (repository.countActiveBySubmissionId(submissionId) >= MAX_PER_SUBMISSION)
             throw BizException.badRequest("单个申报最多上传 " + MAX_PER_SUBMISSION + " 份材料");
 
         byte[] original;
@@ -105,13 +112,21 @@ public class EvaluationMaterialService {
         Double similarity = null;
         if (match != null) {
             material = match.material();
+            var before = AuditSnapshots.material(material);
             material.beginReplace(filename, kind.contentType(), fingerprint);
             repository.save(material);
+            var after = AuditSnapshots.material(material);
             overwritten = true;
             similarity = match.similarity();
             submissions.materialChanged(submissionId, "MATERIAL_OVERWRITTEN",
                     "materialId=" + material.getId() + " similarity=" + percent(match.similarity())
                             + " 同申报内重复上传，覆盖旧图并重置审核");
+            auditLog.record(AuditEntry.of(AuditOperation.MATERIAL_OVERWRITTEN)
+                    .object(AuditObjectType.MATERIAL, material.getId())
+                    .submission(submissionId).student(submission.getStudentId()).period(submission.getPeriodId())
+                    .before(AuditSnapshots.json(before)).after(AuditSnapshots.json(after))
+                    .changes(AuditSnapshots.diff(before, after))
+                    .reason("同一申报内相似度 " + percent(match.similarity()) + "，覆盖旧图并重置审核"));
         } else {
             material = new EvaluationMaterial(submissionId, filename, kind.contentType(), fingerprint);
             Evidence evidence = fingerprint == null ? null : findCrossSubmissionEvidence(submission, fingerprint);
@@ -120,6 +135,12 @@ public class EvaluationMaterialService {
             }
             repository.save(material);
             submissions.materialChanged(submissionId, "MATERIAL_UPLOAD", "materialId=" + material.getId() + " pending watermark");
+            auditLog.record(AuditEntry.of(AuditOperation.MATERIAL_UPLOADED)
+                    .object(AuditObjectType.MATERIAL, material.getId())
+                    .submission(submissionId).student(submission.getStudentId()).period(submission.getPeriodId())
+                    .after(AuditSnapshots.json(AuditSnapshots.material(material)))
+                    .reason("学生上传申报材料")
+                    .remark("文件=" + filename + "；水印异步生成"));
             if (evidence != null) {
                 submissions.audit(submissionId, "DUPLICATE_IMAGE_EVIDENCE",
                         "与申报 #" + evidence.submissionId() + " 材料 #" + evidence.materialId() + " 图像相似度 "
@@ -134,13 +155,14 @@ public class EvaluationMaterialService {
     @Transactional(readOnly = true)
     public List<View> list(Long submissionId) {
         submissions.requireReadableSubmission(submissionId);
-        return repository.findBySubmissionIdOrderByIdAsc(submissionId).stream()
+        return repository.findActiveBySubmissionId(submissionId).stream()
                 .map(item -> View.from(item, false, null)).toList();
     }
 
     @Transactional(readOnly = true)
     public EvaluationMaterial preview(Long id) {
         EvaluationMaterial material = repository.findById(id).orElseThrow(() -> BizException.notFound("材料"));
+        if (material.isDeleted()) throw BizException.notFound("材料");
         submissions.requireReadableSubmission(material.getSubmissionId());
         if (material.getStatus() == MaterialStatus.FAILED)
             throw BizException.conflict(material.getFailureReason() == null ? "材料水印生成失败，请重新上传" : material.getFailureReason());
@@ -149,17 +171,57 @@ public class EvaluationMaterialService {
         return material;
     }
 
+    /**
+     * 删除材料：仅软删除并从正常列表/预览隐藏，水印文件与元数据物理保留。
+     * 删除原因必填，操作人、时间与前后快照写入独立审计日志。
+     */
+    /** 兼容旧接口：未提供删除原因时按“学生/管理员删除材料”留痕，仍走软删除。 */
     @Transactional
     public void delete(Long id) {
-        EvaluationMaterial material = repository.findById(id).orElseThrow(() -> BizException.notFound("材料"));
-        submissions.requireWritableSubmission(material.getSubmissionId());
-        repository.delete(material);
-        submissions.materialChanged(material.getSubmissionId(), "MATERIAL_DELETE", "materialId=" + id);
+        delete(id, "删除材料");
     }
 
+    @Transactional
+    public void delete(Long id, String reason) {
+        EvaluationMaterial material = repository.findById(id).orElseThrow(() -> BizException.notFound("材料"));
+        if (material.isDeleted()) throw BizException.notFound("材料");
+        submissions.requireWritableSubmission(material.getSubmissionId());
+        String why = text(reason, 1000, "删除原因");
+        var before = AuditSnapshots.material(material);
+        material.softDelete(why, access.current().id(), Instant.now());
+        repository.save(material);
+        var after = AuditSnapshots.material(material);
+        submissions.materialChanged(material.getSubmissionId(), "MATERIAL_DELETE",
+                "materialId=" + id + " 软删除，原因=" + why);
+        auditLog.record(AuditEntry.of(AuditOperation.DELETE_MATERIAL)
+                .object(AuditObjectType.MATERIAL, id)
+                .submission(material.getSubmissionId())
+                .before(AuditSnapshots.json(before)).after(AuditSnapshots.json(after))
+                .changes(AuditSnapshots.diff(before, after))
+                .reason(why)
+                .remark("材料文件软删除，物理数据保留"));
+    }
+
+    /**
+     * 申报被软删除时，级联软删除材料；不物理删除文件与历史。
+     */
     @EventListener
     public void onSubmissionDeleted(SubmissionDeletingEvent event) {
-        repository.deleteBySubmissionId(event.submissionId());
+        String reason = "随申报删除：" + (event.reason() == null || event.reason().isBlank() ? "申报删除" : event.reason());
+        for (EvaluationMaterial material : repository.findBySubmissionIdOrderByIdAsc(event.submissionId())) {
+            if (material.isDeleted()) continue;
+            var before = AuditSnapshots.material(material);
+            material.softDelete(reason, event.actorId(), Instant.now());
+            repository.save(material);
+            var after = AuditSnapshots.material(material);
+            auditLog.record(AuditEntry.of(AuditOperation.DELETE_MATERIAL)
+                    .object(AuditObjectType.MATERIAL, material.getId())
+                    .submission(material.getSubmissionId())
+                    .before(AuditSnapshots.json(before)).after(AuditSnapshots.json(after))
+                    .changes(AuditSnapshots.diff(before, after))
+                    .reason(reason)
+                    .remark("申报软删除级联，材料文件保留"));
+        }
     }
 
     /** 水印内容与提交记录绑定：姓名、学号、班级、学年/学期、秒级提交时间。 */
@@ -177,7 +239,7 @@ public class EvaluationMaterialService {
 
     private Match findSimilarInSubmission(Long submissionId, String fingerprint) {
         Match best = null;
-        for (var material : repository.findBySubmissionIdOrderByIdAsc(submissionId)) {
+        for (var material : repository.findActiveBySubmissionId(submissionId)) {
             if (!isImage(material)) continue;
             double similarity = EvaluationImageSimilarity.similarity(fingerprint, fingerprintOf(material));
             if (similarity >= duplicateThreshold && (best == null || similarity > best.similarity())) {
@@ -189,10 +251,10 @@ public class EvaluationMaterialService {
 
     private Evidence findCrossSubmissionEvidence(EvaluationSubmission current, String fingerprint) {
         Evidence best = null;
-        for (var sibling : submissionRepository.findByPeriodIdAndStudentId(current.getPeriodId(), current.getStudentId())) {
+        for (var sibling : submissionRepository.findActiveByPeriodIdAndStudentId(current.getPeriodId(), current.getStudentId())) {
             if (sibling.getId().equals(current.getId()) || sibling.getCategory() != current.getCategory()) continue;
             if (sibling.getStatus() == ReviewStatus.DUPLICATE) continue;
-            for (var material : repository.findBySubmissionIdOrderByIdAsc(sibling.getId())) {
+            for (var material : repository.findActiveBySubmissionId(sibling.getId())) {
                 if (!isImage(material)) continue;
                 double similarity = EvaluationImageSimilarity.similarity(fingerprint, fingerprintOf(material));
                 if (similarity >= duplicateThreshold && (best == null || similarity > best.similarity())) {
@@ -239,6 +301,13 @@ public class EvaluationMaterialService {
         if (base.isEmpty()) base = "material";
         if (base.length() > 100) base = base.substring(0, 100);
         return base + kind.extension();
+    }
+
+    private static String text(String value, int max, String name) {
+        if (value == null || value.isBlank()) throw BizException.badRequest(name + "不能为空");
+        String trimmed = value.strip();
+        if (trimmed.length() > max) throw BizException.badRequest(name + "超出长度限制");
+        return trimmed;
     }
 
     private static String percent(double similarity) {

@@ -14,4 +14,6 @@ public interface EvaluationPeriodRepository extends JpaRepository<EvaluationPeri
     List<EvaluationPeriod> findByArchivedFalseAndReminderHoursIsNotNullAndReminderSentAtIsNull();
     boolean existsByAcademicYearAndClassNameAndArchivedFalse(String academicYear, String className);
     long countByAcademicYearAndClassName(String academicYear, String className);
+    List<EvaluationPeriod> findByAcademicYearOrderByClassNameAsc(String academicYear);
+    List<EvaluationPeriod> findByAcademicYearAndClassNameOrderByIdAsc(String academicYear, String className);
 }

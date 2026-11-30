@@ -51,8 +51,8 @@ public class GradeImportController {
 
     @DeleteMapping("/imports/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable Long id) {
-        service.delete(id);
+    public void delete(@PathVariable Long id, @RequestParam String reason) {
+        service.delete(id, reason);
     }
 
     /** 建周期前的软校验：是否已有确认过的成绩批次。 */

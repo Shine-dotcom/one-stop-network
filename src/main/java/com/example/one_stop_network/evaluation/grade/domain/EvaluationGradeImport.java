@@ -29,6 +29,12 @@ public class EvaluationGradeImport {
     @Column(nullable = false) private Instant createdAt;
     private Instant confirmedAt;
 
+    /** 软删除：批次、课程行与学生汇总均保留，仅从正常列表/详情中隐藏。 */
+    @Column(columnDefinition = "boolean default false") private Boolean deleted = false;
+    private Instant deletedAt;
+    private Long deletedBy;
+    @Column(length = 1000) private String deleteReason;
+
     public Long getId() { return id; }
     public String getAcademicYear() { return academicYear; }
     public void setAcademicYear(String academicYear) { this.academicYear = academicYear; }
@@ -56,4 +62,12 @@ public class EvaluationGradeImport {
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getConfirmedAt() { return confirmedAt; }
     public void setConfirmedAt(Instant confirmedAt) { this.confirmedAt = confirmedAt; }
+    public boolean isDeleted() { return Boolean.TRUE.equals(deleted); }
+    public void setDeleted(Boolean deleted) { this.deleted = deleted; }
+    public Instant getDeletedAt() { return deletedAt; }
+    public void setDeletedAt(Instant deletedAt) { this.deletedAt = deletedAt; }
+    public Long getDeletedBy() { return deletedBy; }
+    public void setDeletedBy(Long deletedBy) { this.deletedBy = deletedBy; }
+    public String getDeleteReason() { return deleteReason; }
+    public void setDeleteReason(String deleteReason) { this.deleteReason = deleteReason; }
 }

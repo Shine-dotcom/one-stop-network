@@ -27,7 +27,9 @@ class EvaluationMaterialServiceTest {
     private final EvaluationSubmissionRepository submissionRepository = mock(EvaluationSubmissionRepository.class);
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final EvaluationMaterialService service = new EvaluationMaterialService(
-            repository, submissions, styles, students, periods, submissionRepository, users, events);
+            repository, submissions, styles, students, periods, submissionRepository, users,
+            mock(com.example.one_stop_network.evaluation.security.EvaluationAccess.class),
+            mock(com.example.one_stop_network.evaluation.audit.EvaluationAuditService.class), events);
 
     @Test
     void unauthorizedUploadsNeverPersistMaterials() {
@@ -63,8 +65,12 @@ class EvaluationMaterialServiceTest {
     }
 
     @Test
-    void deletingSubmissionRemovesItsMaterialRows() {
-        service.onSubmissionDeleted(new SubmissionDeletingEvent(42L));
-        verify(repository).deleteBySubmissionId(42L);
+    void deletingSubmissionSoftDeletesItsMaterialRowsAndKeepsFiles() {
+        var material = new EvaluationMaterial(42L, "a.png", "image/png", null);
+        when(repository.findBySubmissionIdOrderByIdAsc(42L)).thenReturn(java.util.List.of(material));
+        service.onSubmissionDeleted(new SubmissionDeletingEvent(42L, "学生撤回", 7L));
+        assertTrue(material.isDeleted());
+        assertEquals("随申报删除：学生撤回", material.getDeleteReason());
+        verify(repository).save(material);
     }
 }

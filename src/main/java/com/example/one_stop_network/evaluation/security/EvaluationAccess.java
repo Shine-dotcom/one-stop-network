@@ -20,6 +20,23 @@ public class EvaluationAccess {
     public void requirePeriodAdmin() { if (!periodAdmin()) throw BizException.forbidden("仅辅导员、校领导或超管可管理申报周期"); }
     public boolean reviewer() { var u=current(); return admin() || (u.authorities()!=null && u.authorities().contains(reviewAuthority)); }
     public void requireExport() { requireReviewer(); if(!exportEnabled) throw BizException.forbidden("导出功能未启用"); }
+    /**
+     * 申报清单导出：仅辅导员（ADMIN）、校领导与超管可用。
+     * 普通审核老师无导出权限，前端不渲染入口，直接调用接口也会被拦截。
+     */
+    public boolean submissionListExportAllowed() {
+        var u = current();
+        return u.hasRole(RoleType.ADMIN) || u.hasRole(RoleType.SCHOOL_LEADER) || u.hasRole(RoleType.SUPER_ADMIN);
+    }
+    public void requireSubmissionListExport() {
+        if (!submissionListExportAllowed()) throw BizException.forbidden("当前角色无申报清单导出权限");
+        if (!exportEnabled) throw BizException.forbidden("导出功能未启用");
+    }
+    /** 校领导与超管可跨班级导出；辅导员仅限单个班级。 */
+    public boolean exportWholeYearAllowed() {
+        var u = current();
+        return u.hasRole(RoleType.SCHOOL_LEADER) || u.hasRole(RoleType.SUPER_ADMIN);
+    }
     public void requireAdmin() { if (!admin()) throw BizException.forbidden("需要管理员权限"); }
     public void requireReviewer() { if (!reviewer()) throw BizException.forbidden("需要审核教师权限"); }
     public void requireOwnerOrAdmin(Long userId) {

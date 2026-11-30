@@ -37,6 +37,14 @@ public class EvaluationMaterial {
     private Long duplicateMaterialId;
     private Double duplicateSimilarity;
 
+    /** 软删除：材料文件与字节保留，仅从正常查询与预览中隐藏。 */
+    @Column(columnDefinition = "boolean default false")
+    private Boolean deleted = false;
+    private Instant deletedAt;
+    private Long deletedBy;
+    @Column(length = 1000)
+    private String deleteReason;
+
     @PostLoad
     void restoreLegacyStatus() {
         if (status == null) {
@@ -94,6 +102,19 @@ public class EvaluationMaterial {
         this.duplicateMaterialId = materialId;
         this.duplicateSimilarity = similarity;
     }
+
+    /** 删除默认软删除：保留水印文件与元数据，满足审计追溯与留存要求。 */
+    public void softDelete(String reason, Long actorId, Instant at) {
+        this.deleted = true;
+        this.deleteReason = reason;
+        this.deletedBy = actorId;
+        this.deletedAt = at;
+    }
+
+    public boolean isDeleted() { return Boolean.TRUE.equals(deleted); }
+    public Instant getDeletedAt() { return deletedAt; }
+    public Long getDeletedBy() { return deletedBy; }
+    public String getDeleteReason() { return deleteReason; }
 
     public Long getId() { return id; }
     public Long getSubmissionId() { return submissionId; }

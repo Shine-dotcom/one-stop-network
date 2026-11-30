@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.mock.web.MockMultipartFile;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.awt.image.BufferedImage;
@@ -35,6 +36,9 @@ class EvaluationPersistenceTest {
     @Autowired EvaluationMaterialRepository materialRepository;
     @Autowired EvaluationSubmissionRepository submissions;
     @Autowired EvaluationAuditRepository audits;
+    @Autowired com.example.one_stop_network.evaluation.audit.EvaluationAuditLogRepository structuredAudits;
+    @Autowired com.example.one_stop_network.evaluation.audit.EvaluationAuditService auditService;
+    @Autowired EvaluationSubmissionTransitionRepository transitionLogs;
     @MockitoBean CurrentUserResolver currentUser;
 
     @Test void persistsReviewHistoryAndDeletesMaterialsWithSubmissionAtomically() throws Exception {
@@ -52,11 +56,34 @@ class EvaluationPersistenceTest {
         assertEquals(ReviewStatus.PENDING, submissions.findById(row.getId()).orElseThrow().getStatus());
         assertNull(submissions.findById(row.getId()).orElseThrow().getApprovedScore());
         assertTrue(materialRepository.existsById(material.id()));
-        service.delete(row.getId());
+        service.delete(row.getId(), "测试撤回，验证软删除");
         submissions.flush(); materialRepository.flush();
-        assertFalse(submissions.existsById(row.getId()));
-        assertFalse(materialRepository.existsById(material.id()));
+        var deletedSubmission = submissions.findById(row.getId()).orElseThrow();
+        assertTrue(deletedSubmission.isDeleted());
+        assertEquals("测试撤回，验证软删除", deletedSubmission.getDeleteReason());
+        var deletedMaterial = materialRepository.findById(material.id()).orElseThrow();
+        assertTrue(deletedMaterial.isDeleted());
+        assertTrue(deletedMaterial.getContent() != null);
         assertTrue(audits.findBySubmissionIdOrderByCreatedAtAsc(row.getId()).stream().anyMatch(a -> "DELETED".equals(a.getAction())));
+        var structured = structuredAudits.findBySubmissionIdOrderByOccurredAtAscIdAsc(row.getId());
+        assertTrue(structured.stream().anyMatch(a -> "DELETE_SUBMISSION".equals(a.getOperationType())));
+        var deletion = structured.stream().filter(a -> "DELETE_SUBMISSION".equals(a.getOperationType())).findFirst().orElseThrow();
+        assertEquals("测试撤回，验证软删除", deletion.getReason());
+        assertEquals("2026-2027", deletion.getAcademicYear());
+        assertNotNull(deletion.getRetainUntil());
+        assertNotNull(deletion.getBeforeSnapshot());
+        assertNotNull(deletion.getAfterSnapshot());
+        assertNotNull(deletion.getIpAddress());
+
+        var page = auditService.query(new com.example.one_stop_network.evaluation.audit.EvaluationAuditService.Query(
+                null, null, null, null, null, row.getId(), null, null, null, null, null, 0, 20));
+        assertTrue(page.total() >= 1);
+        var archives = auditService.archives();
+        assertTrue(archives.years().stream().anyMatch(y -> "2026-2027".equals(y.academicYear())));
+        var chain = transitionLogs.findBySubmissionIdOrderByCreatedAtAscIdAsc(row.getId());
+        assertEquals(List.of("SUBMIT", "APPROVE", "MATERIAL_CHANGED", "WITHDRAW"),
+                chain.stream().map(t -> t.getAction().name()).toList());
+        assertNull(chain.get(chain.size() - 1).getToStatus());
     }
 
     @Test void duplicateReviewKeepsRetainedReferenceAndOriginalContentSnapshot() throws Exception {
@@ -82,5 +109,10 @@ class EvaluationPersistenceTest {
         assertTrue(marked.getDetail().contains("保留申报=#" + retained.getId()));
         assertTrue(marked.getDetail().contains("内容快照="));
         assertEquals(user.getId(), marked.getActorUserId());
+        var transition = transitionLogs.findBySubmissionIdOrderByCreatedAtAscIdAsc(duplicate.getId()).stream()
+                .filter(t -> t.getAction() == SubmissionTransitionAction.MARK_DUPLICATE).findFirst().orElseThrow();
+        assertEquals(ReviewStatus.PENDING, transition.getFromStatus());
+        assertEquals(ReviewStatus.DUPLICATE, transition.getToStatus());
+        assertEquals(user.getId(), transition.getActorUserId());
     }
 }

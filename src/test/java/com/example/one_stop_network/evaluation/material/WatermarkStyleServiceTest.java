@@ -12,7 +12,8 @@ import static org.mockito.Mockito.*;
 class WatermarkStyleServiceTest {
     private final WatermarkStyleRepository repository = mock(WatermarkStyleRepository.class);
     private final EvaluationAccess access = mock(EvaluationAccess.class);
-    private final WatermarkStyleService service = new WatermarkStyleService(repository, access);
+    private final WatermarkStyleService service = new WatermarkStyleService(repository, access,
+            mock(com.example.one_stop_network.evaluation.audit.EvaluationAuditService.class));
 
     @Test
     void rejectsIllegalStyleValues() {

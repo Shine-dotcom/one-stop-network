@@ -26,7 +26,8 @@ class EvaluationPeriodServiceTest {
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
 
     private EvaluationPeriodService service(EvaluationAccess access) {
-        return new EvaluationPeriodService(periods, students, submissions, audits, notifications, access, events);
+        return new EvaluationPeriodService(periods, students, submissions, audits, notifications, access,
+                mock(com.example.one_stop_network.evaluation.audit.EvaluationAuditService.class), events);
     }
 
     private static EvaluationAccess adminAccess() {

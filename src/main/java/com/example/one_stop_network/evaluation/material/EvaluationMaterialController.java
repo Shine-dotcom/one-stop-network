@@ -34,5 +34,5 @@ public class EvaluationMaterialController {
 
     @DeleteMapping("/materials/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable Long id) { service.delete(id); }
+    public void delete(@PathVariable Long id, @RequestParam String reason) { service.delete(id, reason); }
 }

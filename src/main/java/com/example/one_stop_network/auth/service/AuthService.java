@@ -5,6 +5,8 @@ import com.example.one_stop_network.auth.dto.LoginRequest;
 import com.example.one_stop_network.auth.entity.User;
 import com.example.one_stop_network.auth.repository.UserRepository;
 import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.evaluation.domain.EvaluationStudent;
+import com.example.one_stop_network.evaluation.repository.EvaluationStudentRepository;
 import com.example.one_stop_network.news.enums.RoleType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -29,13 +31,16 @@ import java.util.List;
 public class AuthService {
 
     private final UserRepository userRepository;
+    private final EvaluationStudentRepository studentRepository;
     private final PasswordEncoder passwordEncoder;
     private final HttpSessionSecurityContextRepository securityContextRepository;
 
     public AuthService(UserRepository userRepository,
+                       EvaluationStudentRepository studentRepository,
                        PasswordEncoder passwordEncoder,
                        HttpSessionSecurityContextRepository securityContextRepository) {
         this.userRepository = userRepository;
+        this.studentRepository = studentRepository;
         this.passwordEncoder = passwordEncoder;
         this.securityContextRepository = securityContextRepository;
     }
@@ -60,7 +65,9 @@ public class AuthService {
         SecurityContextHolder.setContext(context);
         securityContextRepository.saveContext(context, request, response);
 
-        return toView(user);
+        // 冻结账号仍允许登录查看历史结果，但登录响应会带上冻结标识与提示；
+        // 真正的申报拦截在提交接口的服务端再次执行，避免只依赖前端。
+        return toView(user, studentOf(user));
     }
 
     public AuthUserView currentUser(Authentication authentication) {
@@ -69,7 +76,11 @@ public class AuthService {
         }
         User user = userRepository.findByUsername(authentication.getName())
                 .orElseThrow(() -> BizException.unauthorized("账号不存在"));
-        return toView(user);
+        return toView(user, studentOf(user));
+    }
+
+    private EvaluationStudent studentOf(User user) {
+        return studentRepository.findByUserId(user.getId()).orElse(null);
     }
 
     private List<GrantedAuthority> parseAuthorities(String raw) {
@@ -81,7 +92,7 @@ public class AuthService {
                 .toList();
     }
 
-    private AuthUserView toView(User user) {
+    private AuthUserView toView(User user, EvaluationStudent student) {
         List<String> authorities = Arrays.stream(user.getAuthorities().split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
@@ -99,6 +110,12 @@ public class AuthService {
         }
         String name = user.getDisplayName();
         String avatar = name == null || name.isEmpty() ? "?" : name.substring(0, 1);
-        return new AuthUserView(user.getId(), user.getUsername(), name, authorities, labels, avatar);
+        boolean frozen = student != null && student.isGraduatedFrozen();
+        return new AuthUserView(user.getId(), user.getUsername(), name, authorities, labels, avatar,
+                frozen,
+                frozen ? "FROZEN" : "ACTIVE",
+                frozen ? AuthUserView.FROZEN_MESSAGE : null,
+                frozen ? student.getFrozenReason() : null,
+                frozen ? student.getFrozenAt() : null);
     }
 }

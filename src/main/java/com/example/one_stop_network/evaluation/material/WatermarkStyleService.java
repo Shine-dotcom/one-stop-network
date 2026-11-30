@@ -1,6 +1,7 @@
 package com.example.one_stop_network.evaluation.material;
 
 import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.evaluation.audit.*;
 import com.example.one_stop_network.evaluation.security.EvaluationAccess;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,10 +22,13 @@ public class WatermarkStyleService {
 
     private final WatermarkStyleRepository repository;
     private final EvaluationAccess access;
+    private final EvaluationAuditService auditLog;
 
-    public WatermarkStyleService(WatermarkStyleRepository repository, EvaluationAccess access) {
+    public WatermarkStyleService(WatermarkStyleRepository repository, EvaluationAccess access,
+                                 EvaluationAuditService auditLog) {
         this.repository = repository;
         this.access = access;
+        this.auditLog = auditLog;
     }
 
     @Transactional
@@ -37,6 +41,7 @@ public class WatermarkStyleService {
         access.requirePeriodAdmin();
         if (in == null) throw BizException.badRequest("缺少水印样式参数");
         WatermarkStyle style = repository.findById(WatermarkStyle.SINGLETON_ID).orElseGet(WatermarkStyle::new);
+        var before = AuditSnapshots.watermarkStyle(style);
         style.setPosition(validatePosition(in.position()));
         style.setOpacity(range(in.opacity(), 18, 5, 60, "水印透明度"));
         style.setFontSize(range(in.fontSize(), 28, 8, 72, "水印字号"));
@@ -46,7 +51,14 @@ public class WatermarkStyleService {
         style.setExtraText(optionalText(in.extraText()));
         style.setUpdatedAt(Instant.now());
         style.setUpdatedBy(access.current().name());
-        return repository.save(style);
+        WatermarkStyle saved = repository.save(style);
+        var after = AuditSnapshots.watermarkStyle(saved);
+        auditLog.record(AuditEntry.of(AuditOperation.UPDATE_WATERMARK_STYLE)
+                .object(AuditObjectType.WATERMARK_STYLE, WatermarkStyle.SINGLETON_ID)
+                .before(AuditSnapshots.json(before)).after(AuditSnapshots.json(after))
+                .changes(AuditSnapshots.diff(before, after))
+                .reason("管理员修改全站水印样式"));
+        return saved;
     }
 
     @Transactional(readOnly = true)
