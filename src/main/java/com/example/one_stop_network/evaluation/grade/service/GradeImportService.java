@@ -75,6 +75,9 @@ public class GradeImportService {
     }
 
     public record Detail(ImportView importView, List<StudentGradeView> students, List<CourseGradeView> errors) {}
+    /** 不落库的换算预览：上传即算，便于先核对绩点与智育折算分。 */
+    public record Preview(int totalRows, int validRows, int errorRows, int studentCount,
+                          List<StudentGradeView> students, List<CourseGradeView> errors) {}
     public record Precheck(boolean hasConfirmedImport, Long latestImportId, String status, int studentCount,
                            BigDecimal averageGpa) {}
 
@@ -85,7 +88,7 @@ public class GradeImportService {
     private final EvaluationAuditRepository audits;
     private final EvaluationAccess access;
     private final EvaluationAuditService auditLog;
-    private final GradeSheetParser parser = new GradeSheetParser();
+    private final GradeWorkbookParser parser = new GradeWorkbookParser();
 
     public GradeImportService(EvaluationGradeImportRepository imports, EvaluationCourseGradeRepository courseGrades,
                               EvaluationStudentGradeRepository studentGrades, EvaluationStudentRepository students,
@@ -102,20 +105,8 @@ public class GradeImportService {
         String clazz = text(className, 128, "班级");
         String normalizedTerm = term(term);
         require(!students.findByClassName(clazz).isEmpty(), "该班级暂无学生档案，请先维护学生档案");
-        if (file == null || file.isEmpty() || file.getSize() > MAX_FILE_BYTES)
-            throw BizException.badRequest("成绩文件大小应在 1 字节至 10MB 之间");
-        String filename = safeFilename(file.getOriginalFilename());
-        if (!filename.toLowerCase(Locale.ROOT).endsWith(".xlsx"))
-            throw BizException.badRequest("仅支持 .xlsx 成绩文件，请先另存为 Excel 工作簿");
-
-        GradeSheetParser.ParsedSheet sheet;
-        try (InputStream input = file.getInputStream()) {
-            sheet = parser.parse(input);
-        } catch (BizException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw BizException.badRequest("读取成绩文件失败：" + ex.getMessage());
-        }
+        String filename = requireXlsx(file);
+        GradeSheetParser.ParsedSheet sheet = readSheet(file);
         if (sheet.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
             throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩列");
 
@@ -170,6 +161,28 @@ public class GradeImportService {
                 .reason("辅导员导入班级成绩文件")
                 .remark("文件=" + filename + "；有效行=" + batch.getValidRows() + "；错误行=" + batch.getErrorRows()));
         return detail(batch.getId());
+    }
+
+    /**
+     * 只做综测换算预览，不写批次与成绩表：用于上传教务系统成绩单后先核对结果，
+     * 也便于在尚未维护学生档案时试算。班级可空，为空时仅按学号匹配档案。
+     */
+    @Transactional(readOnly = true)
+    public Preview preview(String className, MultipartFile file) {
+        access.requirePeriodAdmin();
+        requireXlsx(file);
+        GradeSheetParser.ParsedSheet sheet = readSheet(file);
+        if (sheet.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
+            throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩列");
+        String clazz = className == null || className.isBlank() ? null : className.trim();
+        Map<String, Aggregate> aggregates = aggregate(sheet.rows(), clazz);
+        List<StudentGradeView> students = aggregates.values().stream().map(Aggregate::toView).toList();
+        List<CourseGradeView> errors = sheet.rows().stream()
+                .filter(row -> !row.included())
+                .map(GradeImportService::courseView)
+                .toList();
+        int valid = (int) sheet.rows().stream().filter(GradeSheetParser.ParsedRow::included).count();
+        return new Preview(sheet.totalRows(), valid, sheet.totalRows() - valid, students.size(), students, errors);
     }
 
     @Transactional
@@ -280,10 +293,36 @@ public class GradeImportService {
     }
 
     private Long matchedStudentId(String studentNumber, String className) {
-        return students.findByStudentNumber(studentNumber)
+        var found = students.findByStudentNumber(studentNumber);
+        if (className == null) return found.map(EvaluationStudent::getId).orElse(null);
+        return found
                 .filter(student -> className.equals(student.getClassName()))
                 .map(EvaluationStudent::getId)
                 .orElse(null);
+    }
+
+    private static CourseGradeView courseView(GradeSheetParser.ParsedRow row) {
+        return new CourseGradeView(row.rowNumber(), row.studentNumber(), row.studentName(), row.courseCode(),
+                row.courseName(), row.credit(), row.rawScore(), row.score(), row.note(), row.included(), row.error());
+    }
+
+    private static String requireXlsx(MultipartFile file) {
+        if (file == null || file.isEmpty() || file.getSize() > MAX_FILE_BYTES)
+            throw BizException.badRequest("成绩文件大小应在 1 字节至 10MB 之间");
+        String filename = safeFilename(file.getOriginalFilename());
+        if (!filename.toLowerCase(Locale.ROOT).endsWith(".xlsx"))
+            throw BizException.badRequest("仅支持 .xlsx 成绩文件，请先另存为 Excel 工作簿");
+        return filename;
+    }
+
+    private GradeSheetParser.ParsedSheet readSheet(MultipartFile file) {
+        try (InputStream input = file.getInputStream()) {
+            return parser.parse(input);
+        } catch (BizException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw BizException.badRequest("读取成绩文件失败：" + ex.getMessage());
+        }
     }
 
     private static String errorSummary(List<GradeSheetParser.ParsedRow> rows) {
@@ -353,6 +392,12 @@ public class GradeImportService {
 
         private Aggregate(String studentNumber, String studentName, Long matchedStudentId) {
             this.studentNumber = studentNumber; this.studentName = studentName; this.matchedStudentId = matchedStudentId;
+        }
+
+        private StudentGradeView toView() {
+            BigDecimal average = GpaCalculator.weightedAverage(scoreSum, credits);
+            return new StudentGradeView(matchedStudentId, studentNumber, studentName, courseCount, credits,
+                    average, GpaCalculator.weightedGpa(pointSum, credits), GpaCalculator.academicScore(average));
         }
 
         private EvaluationStudentGrade toEntity(Long importId, String className) {

@@ -22,6 +22,22 @@ class GpaCalculatorTest {
         assertEquals(new BigDecimal("38.5714"), GpaCalculator.academicScore(average));
     }
 
+    @Test void letterGradesFollowSameScaleAsNumericScores() {
+        assertEquals(new BigDecimal("95.00"), GpaCalculator.wordScore("优秀"));
+        assertEquals(new BigDecimal("85.00"), GpaCalculator.wordScore("良好"));
+        assertEquals(new BigDecimal("75.00"), GpaCalculator.wordScore("中等"));
+        assertEquals(new BigDecimal("65.00"), GpaCalculator.wordScore("及格"));
+        assertEquals(new BigDecimal("50.00"), GpaCalculator.wordScore("不及格"));
+        assertEquals(new BigDecimal("95.00"), GpaCalculator.wordScore("优秀（95）"));
+        assertNull(GpaCalculator.wordScore("90"));
+
+        assertEquals(new BigDecimal("4.50"), GpaCalculator.gradePoint(GpaCalculator.wordScore("优秀")));
+        assertEquals(new BigDecimal("3.50"), GpaCalculator.gradePoint(GpaCalculator.wordScore("良好")));
+        assertEquals(new BigDecimal("2.50"), GpaCalculator.gradePoint(GpaCalculator.wordScore("中等")));
+        assertEquals(new BigDecimal("1.50"), GpaCalculator.gradePoint(GpaCalculator.wordScore("及格")));
+        assertEquals(new BigDecimal("0.00"), GpaCalculator.gradePoint(GpaCalculator.wordScore("不及格")));
+    }
+
     @Test void zeroCreditsNeverDivideByZero() {
         assertEquals(new BigDecimal("0.0000"), GpaCalculator.weightedAverage(BigDecimal.TEN, BigDecimal.ZERO));
         assertEquals(new BigDecimal("0.0000"), GpaCalculator.weightedGpa(BigDecimal.TEN, BigDecimal.ZERO));

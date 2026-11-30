@@ -32,6 +32,13 @@ public class GradeImportController {
         return service.upload(academicYear, className, term, file);
     }
 
+    /** 只换算、不落库：上传教务系统成绩单或标准模板，直接返回加权平均分/绩点/智育折算分。 */
+    @PostMapping(value = "/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public GradeImportService.Preview preview(@RequestParam(required = false) String className,
+                                              @RequestParam("file") MultipartFile file) {
+        return service.preview(className, file);
+    }
+
     @GetMapping("/imports")
     public List<GradeImportService.ImportView> list(@RequestParam(required = false) String academicYear,
                                                      @RequestParam(required = false) String className) {

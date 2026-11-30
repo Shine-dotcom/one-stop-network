@@ -18,19 +18,11 @@ import java.util.Set;
  * 成绩 Excel 表头识别与行校验。
  *
  * <p>必填列：学号、课程、学分、成绩；可选列：姓名、课程代码、备注。
- * 备注支持“免修 / 缓考 / 补考”政策口径（免修 75、缓考 60、补考按表内成绩）。</p>
+ * 备注支持“免修 / 缓考 / 补考”政策口径（免修 75、缓考 60、补考按表内成绩）。
+ * 五级制成绩按 优秀95 / 良好85 / 中等75 / 及格65 / 不及格50 换算后参与绩点计算。</p>
  */
 @Component
 public class GradeSheetParser {
-    private static final Map<String, BigDecimal> SCORE_WORD_VALUES = Map.of(
-            "优秀", new BigDecimal("90"),
-            "良好", new BigDecimal("80"),
-            "中等", new BigDecimal("70"),
-            "及格", new BigDecimal("60"),
-            "合格", new BigDecimal("60"),
-            "不及格", new BigDecimal("50"),
-            "不合格", new BigDecimal("50"));
-
     public record ParsedRow(int rowNumber, String studentNumber, String studentName, String courseCode,
                             String courseName, BigDecimal credit, BigDecimal score, String rawScore,
                             String note, BigDecimal gradePoint, boolean included, String error) {}
@@ -40,7 +32,11 @@ public class GradeSheetParser {
     private final XlsxSheetReader reader = new XlsxSheetReader();
 
     public ParsedSheet parse(InputStream input) {
-        List<List<String>> sheet = reader.read(input);
+        return parseSheet(reader.read(input));
+    }
+
+    /** 供统一入口复用已读取的工作表行，避免重复读取输入流。 */
+    public ParsedSheet parseSheet(List<List<String>> sheet) {
         if (sheet.isEmpty()) throw BizException.badRequest("成绩表为空，请下载模板后填写");
         int headerIndex = -1;
         for (int i = 0; i < Math.min(sheet.size(), 10); i++) {
@@ -49,7 +45,8 @@ public class GradeSheetParser {
                 break;
             }
         }
-        if (headerIndex < 0) throw BizException.badRequest("未识别到表头，请包含：学号、课程、学分、成绩");
+        if (headerIndex < 0) throw BizException.badRequest(
+                "未识别到表头：请使用含“学号/课程/学分/成绩”列的模板，或直接上传教务系统导出的班级成绩单");
         Map<String, Integer> columns = columns(sheet.get(headerIndex));
         requireColumn(columns, "studentNumber", "学号");
         requireColumn(columns, "courseName", "课程");
@@ -104,14 +101,9 @@ public class GradeSheetParser {
     private BigDecimal scoreOf(String raw) {
         String text = raw == null ? "" : raw.trim();
         if (text.isEmpty()) return null;
-        BigDecimal word = SCORE_WORD_VALUES.get(text);
+        BigDecimal word = GpaCalculator.wordScore(text);
         if (word != null) return word;
-        BigDecimal number = decimal(text);
-        if (number != null) return number;
-        for (Map.Entry<String, BigDecimal> entry : SCORE_WORD_VALUES.entrySet()) {
-            if (text.contains(entry.getKey())) return entry.getValue();
-        }
-        return null;
+        return decimal(text);
     }
 
     private BigDecimal applyPolicyScore(String note) {
