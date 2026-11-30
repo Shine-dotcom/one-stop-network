@@ -12,16 +12,22 @@ class ScoreAlgorithmTest {
         long id=0;for(Category c:Category.values()) records.add(record(++id,c,"100"));
         records.add(records.get(0));
         var score=ScoreAlgorithm.calculate(records);
+        // 每项 100 分都超过分项满分 20/55/9/8/8，封顶后总分正好 100
         assertEquals(new BigDecimal("100.0000"),score.total());assertEquals(5,score.recordIds().size());
-        assertEquals(new BigDecimal("0.0055"),ScoreAlgorithm.calculate(List.of(record(1,Category.ACADEMIC,"0.01"))).total());
+        assertEquals(new BigDecimal("19.0100"),ScoreAlgorithm.calculate(List.of(record(1,Category.ACADEMIC,"0.01"))).total());
     }
     @Test void withdrawalAndChangedApprovedScoreRebuildFromZero() {
-        assertEquals(new BigDecimal("11.0000"),ScoreAlgorithm.calculate(List.of(record(1,Category.ACADEMIC,"20"))).total());
-        assertEquals(new BigDecimal("5.5000"),ScoreAlgorithm.calculate(List.of(record(1,Category.ACADEMIC,"10"))).total());
-        assertEquals(new BigDecimal("0.0000"),ScoreAlgorithm.calculate(List.of()).total());
+        assertEquals(new BigDecimal("39.0000"),ScoreAlgorithm.calculate(List.of(record(1,Category.ACADEMIC,"20"))).total());
+        assertEquals(new BigDecimal("29.0000"),ScoreAlgorithm.calculate(List.of(record(1,Category.ACADEMIC,"10"))).total());
+        assertEquals(new BigDecimal("19.0000"),ScoreAlgorithm.calculate(List.of()).total());
     }
     @Test void approvedPenaltyDeductsFromCategoryAndWeightedTotal() {
-        assertEquals(new BigDecimal("-0.4000"),ScoreAlgorithm.calculate(List.of(record(1,Category.MORAL,"-2"))).total());
+        assertEquals(new BigDecimal("17.0000"),ScoreAlgorithm.calculate(List.of(record(1,Category.MORAL,"-2"))).total());
+    }
+    @Test void baseScoresCanBeOverriddenForTesting() {
+        var stat=ScoreAlgorithm.calculate(List.of(),Map.of(),BigDecimal.ZERO);
+        assertEquals(new BigDecimal("0.0000"),stat.total());
+        assertEquals(new BigDecimal("12"),ScoreAlgorithm.BASE_SCORES.get(Category.MORAL));
     }
     @Test void conflictingDuplicateFailsInsteadOfSilentlyUsingStaleScore() {
         assertThrows(IllegalArgumentException.class,()->ScoreAlgorithm.calculate(List.of(record(1,Category.MORAL,"1"),record(1,Category.MORAL,"2"))));

@@ -40,7 +40,7 @@ class CalculationServiceTest {
         verify(source,never()).approvedRecords(scope,2L);
         verify(scores).saveAll(argThat((List<ScoreSnapshot> list)->{
             ScoreSnapshot s1=find(list,1L),s2=find(list,2L);
-            return s1.isParticipating() && s1.classRank==1 && s1.total.compareTo(new BigDecimal("2.0000"))==0
+            return s1.isParticipating() && s1.classRank==1 && s1.total.compareTo(new BigDecimal("27.0000"))==0
                 && !s2.isParticipating() && s2.classRank==0 && s2.total.compareTo(BigDecimal.ZERO)==0;
         }));
         verify(redis).cache(anyString(),argThat((List<ScoreSnapshot> list)->find(list,2L).total.compareTo(BigDecimal.ZERO)==0));
@@ -54,7 +54,7 @@ class CalculationServiceTest {
         service.recalculate(scope,Set.of(1L),CalculationTask.Type.INCREMENTAL_PREVIEW);
         verify(scores).saveAll(argThat((List<ScoreSnapshot> list)->{
             ScoreSnapshot s1=find(list,1L),s2=find(list,2L);
-            return s1.classRank==2 && s1.total.compareTo(new BigDecimal("11.0000"))==0
+            return s1.classRank==2 && s1.total.compareTo(new BigDecimal("39.0000"))==0
                 && s2.classRank==1 && s2.total.compareTo(new BigDecimal("9.0000"))==0;
         }));
     }
@@ -68,18 +68,19 @@ class CalculationServiceTest {
         service.recalculate(scope,Set.of(1L),CalculationTask.Type.RECONSIDERATION);
         verify(scores).saveAll(argThat((List<ScoreSnapshot> list)->find(list,1L).classRank==1 && find(list,2L).classRank==2));
         verify(revisions).save(argThat((ScoreRevision r)->r.studentId==1L && r.reviewerId==77L
-            && r.beforeTotal.compareTo(new BigDecimal("5.0000"))==0 && r.afterTotal.compareTo(new BigDecimal("11.0000"))==0
+            && r.beforeTotal.compareTo(new BigDecimal("5.0000"))==0 && r.afterTotal.compareTo(new BigDecimal("39.0000"))==0
             && r.detail.contains("academic:5.0000->20")));
     }
     @Test void reconsiderationSkipsRevisionWhenTotalUnchanged() {
         CalculationHead h=new CalculationHead("key");h.generation="prev";
         when(heads.findById(anyString())).thenReturn(Optional.of(h));
-        when(scores.findByGenerationOrderByClassRankAscStudentIdAsc("prev")).thenReturn(List.of(snapshot(1L,"S1","5.0000",1)));
+        when(scores.findByGenerationOrderByClassRankAscStudentIdAsc("prev")).thenReturn(List.of(snapshot(1L,"S1","27.0000",1)));
         when(source.students(scope)).thenReturn(List.of(new Student(1L,"S1",false)));
-        when(source.approvedRecords(scope,1L)).thenReturn(List.of(new ApprovedRecord(9L,Category.MORAL,new BigDecimal("25"))));
+        // 德育 10.05 + 基本分 12 超过 20 分上限，封顶后与上一版本一致（其余四项基本分 19 → 总分 27）
+        when(source.approvedRecords(scope,1L)).thenReturn(List.of(new ApprovedRecord(9L,Category.MORAL,new BigDecimal("10.05"))));
         service.recalculate(scope,Set.of(1L),CalculationTask.Type.RECONSIDERATION);
         verify(revisions,never()).save(any());
-        verify(scores).saveAll(argThat((List<ScoreSnapshot> list)->find(list,1L).total.compareTo(new BigDecimal("5.0000"))==0 && find(list,1L).classRank==1));
+        verify(scores).saveAll(argThat((List<ScoreSnapshot> list)->find(list,1L).total.compareTo(new BigDecimal("27.0000"))==0 && find(list,1L).classRank==1));
     }
     @Test void lockConflictPropagatesForQueueReordering() {
         when(redis.acquire(scope)).thenThrow(new CalculationRedis.LockBusyException("busy"));
