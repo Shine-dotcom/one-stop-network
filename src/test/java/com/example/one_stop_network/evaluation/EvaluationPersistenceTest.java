@@ -4,6 +4,7 @@ import com.example.one_stop_network.auth.entity.User;
 import com.example.one_stop_network.auth.repository.UserRepository;
 import com.example.one_stop_network.evaluation.domain.*;
 import com.example.one_stop_network.evaluation.submission.EvaluationSubmissionService;
+import com.example.one_stop_network.evaluation.submission.EvaluationPeriodService;
 import com.example.one_stop_network.evaluation.submission.EvaluationSubmissionService.*;
 import com.example.one_stop_network.evaluation.repository.*;
 import com.example.one_stop_network.evaluation.material.*;
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class EvaluationPersistenceTest {
     @Autowired UserRepository users;
     @Autowired EvaluationSubmissionService service;
+    @Autowired EvaluationPeriodService periodService;
     @Autowired EvaluationMaterialService materials;
     @Autowired EvaluationMaterialRepository materialRepository;
     @Autowired EvaluationSubmissionRepository submissions;
@@ -41,7 +43,7 @@ class EvaluationPersistenceTest {
         user.setDisplayName("事务测试"); user.setAuthorities("ROLE_ADMIN"); user = users.saveAndFlush(user);
         when(currentUser.requireCurrentUser()).thenReturn(new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), Set.of("ROLE_ADMIN")));
         var student = service.saveStudent(null, new StudentInput(user.getId(), "T-"+suffix, "C-"+suffix, false));
-        var period = service.savePeriod(null, new PeriodInput("2026-2027", student.getClassName(), Instant.now().minusSeconds(60), Instant.now().plusSeconds(3600), true));
+        var period = periodService.savePeriod(null, new EvaluationPeriodService.PeriodInput("2026-2027", student.getClassName(), Instant.now().minusSeconds(60), Instant.now().plusSeconds(3600), null, true));
         var row = service.saveSubmission(null, new SubmissionInput(student.getId(), period.getId(), EvaluationCategory.MORAL, "测试申报", "说明"));
         service.review(row.getId(), new ReviewInput(ReviewStatus.APPROVED, new BigDecimal("2.5000"), null));
         var image = new BufferedImage(100,100,BufferedImage.TYPE_INT_RGB);
@@ -55,5 +57,30 @@ class EvaluationPersistenceTest {
         assertFalse(submissions.existsById(row.getId()));
         assertFalse(materialRepository.existsById(material.id()));
         assertTrue(audits.findBySubmissionIdOrderByCreatedAtAsc(row.getId()).stream().anyMatch(a -> "DELETED".equals(a.getAction())));
+    }
+
+    @Test void duplicateReviewKeepsRetainedReferenceAndOriginalContentSnapshot() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        var user = new User(); user.setUsername("eval-dup-" + suffix); user.setPassword("test-only");
+        user.setDisplayName("重复判定测试"); user.setAuthorities("ROLE_ADMIN"); user = users.saveAndFlush(user);
+        when(currentUser.requireCurrentUser()).thenReturn(new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), Set.of("ROLE_ADMIN")));
+        var student = service.saveStudent(null, new StudentInput(user.getId(), "D-"+suffix, "D-"+suffix, false));
+        var period = periodService.savePeriod(null, new EvaluationPeriodService.PeriodInput("2026-2027", student.getClassName(), Instant.now().minusSeconds(60), Instant.now().plusSeconds(3600), null, true));
+        var retained = service.saveSubmission(null, new SubmissionInput(student.getId(), period.getId(), EvaluationCategory.MORAL, "志愿服务", "首次提交说明"));
+        var duplicate = service.saveSubmission(null, new SubmissionInput(student.getId(), period.getId(), EvaluationCategory.MORAL, "志愿服务", "重复提交说明"));
+
+        service.review(duplicate.getId(), new ReviewInput(ReviewStatus.DUPLICATE, null,
+                "与 #" + retained.getId() + " 为同一活动重复提交", retained.getId()));
+
+        var saved = submissions.findById(duplicate.getId()).orElseThrow();
+        assertEquals(ReviewStatus.DUPLICATE, saved.getStatus());
+        assertEquals(retained.getId(), saved.getDuplicateOfId());
+        assertTrue(saved.getRejectionReason().startsWith("重复申报，不予计分："));
+        assertEquals("重复提交说明", saved.getDescription());
+        var marked = audits.findBySubmissionIdOrderByCreatedAtAsc(duplicate.getId()).stream()
+                .filter(a -> "DUPLICATE_MARKED".equals(a.getAction())).findFirst().orElseThrow();
+        assertTrue(marked.getDetail().contains("保留申报=#" + retained.getId()));
+        assertTrue(marked.getDetail().contains("内容快照="));
+        assertEquals(user.getId(), marked.getActorUserId());
     }
 }

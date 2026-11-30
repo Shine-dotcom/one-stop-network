@@ -15,6 +15,9 @@ public class EvaluationAccess {
     public EvaluationAccess(CurrentUserResolver users) { this.users = users; }
     public CurrentUser current() { return users.requireCurrentUser(); }
     public boolean admin() { var u = current(); return u.hasRole(RoleType.ADMIN) || u.hasRole(RoleType.SUPER_ADMIN); }
+    /** 申报周期管理：辅导员（ADMIN）、超管、校领导。 */
+    public boolean periodAdmin() { var u = current(); return admin() || u.hasRole(RoleType.SCHOOL_LEADER); }
+    public void requirePeriodAdmin() { if (!periodAdmin()) throw BizException.forbidden("仅辅导员、校领导或超管可管理申报周期"); }
     public boolean reviewer() { var u=current(); return admin() || (u.authorities()!=null && u.authorities().contains(reviewAuthority)); }
     public void requireExport() { requireReviewer(); if(!exportEnabled) throw BizException.forbidden("导出功能未启用"); }
     public void requireAdmin() { if (!admin()) throw BizException.forbidden("需要管理员权限"); }

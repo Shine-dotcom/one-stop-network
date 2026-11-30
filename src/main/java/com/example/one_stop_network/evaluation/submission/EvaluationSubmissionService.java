@@ -9,12 +9,16 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Collectors;
 
 @Service
 @Transactional
 public class EvaluationSubmissionService {
+    private static final String DUPLICATE_REASON_PREFIX = "重复申报，不予计分";
+
     private final EvaluationStudentRepository students;
     private final EvaluationPeriodRepository periods;
     private final EvaluationSubmissionRepository submissions;
@@ -29,10 +33,17 @@ public class EvaluationSubmissionService {
         this.users=users; this.access=access; this.events=events;
     }
     public record StudentInput(Long userId, String studentNumber, String className, boolean graduatedFrozen) {}
-    public record PeriodInput(String academicYear, String className, Instant openAt, Instant closeAt, boolean enabled) {}
     public record SubmissionInput(Long studentId, Long periodId, EvaluationCategory category, String title, String description) {}
-    public record ReviewInput(ReviewStatus status, BigDecimal approvedScore, String rejectionReason) {}
+    public record ReviewInput(ReviewStatus status, BigDecimal approvedScore, String rejectionReason, Long duplicateOfId) {
+        /** 兼容既有调用方：不指定保留条目。 */
+        public ReviewInput(ReviewStatus status, BigDecimal approvedScore, String rejectionReason) {
+            this(status, approvedScore, rejectionReason, null);
+        }
+    }
     public record BatchReviewInput(List<Long> ids, ReviewInput review) {}
+    public record DuplicateCandidate(Long id, String title, EvaluationCategory category, ReviewStatus status,
+                                     Instant updatedAt, String matchedOn) {}
+    public record DuplicateHint(boolean duplicate, String message, List<DuplicateCandidate> candidates) {}
 
     public EvaluationStudent saveStudent(Long id, StudentInput in) {
         access.requireAdmin(); require(in != null && in.userId()!=null, "必须指定现有用户");
@@ -62,29 +73,21 @@ public class EvaluationSubmissionService {
         if (access.reviewer()) return students.findAll();
         return students.findByUserId(access.current().id()).map(List::of).orElseGet(List::of);
     }
-    public EvaluationPeriod savePeriod(Long id, PeriodInput in) {
-        access.requireAdmin(); require(in!=null,"缺少周期参数");
-        require(in.openAt()!=null && in.closeAt()!=null && in.openAt().isBefore(in.closeAt()),"开放时间必须早于关闭时间");
-        EvaluationPeriod p = id == null ? new EvaluationPeriod() : lockedPeriod(id);
-        require(!p.isArchived(),"归档周期禁止修改");
-        if (id != null) require(Objects.equals(p.getAcademicYear(),in.academicYear()) && Objects.equals(p.getClassName(),in.className()),"周期学年和班级不可更改");
-        require(periods.findAll().stream().noneMatch(other->!Objects.equals(other.getId(),id) && Objects.equals(other.getAcademicYear(),in.academicYear()) && Objects.equals(other.getClassName(),in.className())),"该学年班级的周期已经存在");
-        boolean wasEnabled=p.isEnabled();
-        p.setAcademicYear(text(in.academicYear(),32,"学年")); p.setClassName(text(in.className(),128,"班级"));
-        p.setOpenAt(in.openAt()); p.setCloseAt(in.closeAt()); p.setEnabled(in.enabled()); periods.save(p);
-        log(null,null,p.getId(),"PERIOD_SAVED","周期设置保存");
-        if (wasEnabled && !p.isEnabled()) closed(p); return p;
-    }
-    public EvaluationPeriod archive(Long id) {
-        access.requireAdmin(); var p=lockedPeriod(id); require(!p.isArchived(),"周期已归档");
-        p.setArchived(true); p.setEnabled(false); periods.save(p); log(null,null,id,"PERIOD_ARCHIVED","周期归档"); events.publishEvent(new EvaluationChangedEvent(id,null,EvaluationChangedEvent.Kind.PERIOD_ARCHIVED)); return p;
-    }
+
+    /**
+     * 学生提交前的重复申报软提醒：不拦截、不改变任何状态，只返回同学生、同周期下
+     * 同类别或同标题的已有申报，供学生自行确认。是否构成重复申报由人工审核判定。
+     */
     @Transactional(readOnly=true)
-    public List<EvaluationPeriod> listPeriods() {
-        if(access.reviewer()) return periods.findAll();
-        var s=students.findByUserId(access.current().id()).orElseThrow(()->BizException.notFound("学生资料"));
-        return periods.findAll().stream().filter(p->p.getClassName().equals(s.getClassName())).toList();
+    public DuplicateHint duplicateHint(Long studentId, Long periodId, EvaluationCategory category, String title, Long excludeId) {
+        require(studentId != null && periodId != null && category != null, "学生、周期和类别必填");
+        var s = student(studentId);
+        access.requireReadable(s.getUserId());
+        var p = period(periodId);
+        require(p.getClassName().equals(s.getClassName()), "学生班级与周期不匹配");
+        return buildHint(studentId, periodId, category, title, excludeId);
     }
+
     public EvaluationSubmission saveSubmission(Long id, SubmissionInput in) {
         require(in!=null && in.studentId()!=null && in.periodId()!=null && in.category()!=null,"学生、周期和类别必填");
         var s=student(in.studentId()); if(id==null || !access.reviewer()) access.requireOwnerOrAdmin(s.getUserId());
@@ -93,7 +96,17 @@ public class EvaluationSubmissionService {
         if(id!=null) require(row.getStudentId().equals(in.studentId()) && row.getPeriodId().equals(in.periodId()),"申报归属不可更改");
         row.setStudentId(s.getId()); row.setPeriodId(p.getId()); row.setCategory(in.category());
         row.setTitle(text(in.title(),255,"标题")); row.setDescription(optional(in.description(),4000,"说明"));
-        resetReview(row); submissions.save(row); audit(row.getId(),"SAVED","最后保存覆盖原内容，审核重置"); changed(row); return row;
+        resetReview(row); submissions.save(row);
+        log(row.getId(),row.getStudentId(),row.getPeriodId(),"SAVED","最后保存覆盖原内容，审核重置");
+        // 重复申报不做硬拦截；学生确认软提醒后继续提交时，把风险记录进审计供后续人工甄别。
+        if (id == null) {
+            DuplicateHint hint = buildHint(row.getStudentId(), row.getPeriodId(), row.getCategory(), row.getTitle(), row.getId());
+            if (hint.duplicate()) {
+                log(row.getId(),row.getStudentId(),row.getPeriodId(),"DUPLICATE_RISK_ACKNOWLEDGED",
+                        "软提醒后仍提交：" + hint.message() + "；候选=" + candidateSummary(hint));
+            }
+        }
+        changed(row); return row;
     }
     @Transactional(readOnly=true)
     public List<EvaluationSubmission> listSubmissions(Long periodId) {
@@ -113,10 +126,28 @@ public class EvaluationSubmissionService {
     public EvaluationSubmission review(Long id, ReviewInput in) {
         access.requireReviewer(); validateReview(in);
         var row=submission(id); writable(lockedPeriod(row.getPeriodId()),student(row.getStudentId()),false);
-        row.setStatus(in.status()); row.setApprovedScore(in.status()==ReviewStatus.APPROVED ? in.approvedScore() : null);
-        row.setRejectionReason(optional(in.rejectionReason(),1000,"审核理由"));
+        Long duplicateOfId = null;
+        String reason = optional(in.rejectionReason(),1000,"审核理由");
+        if (in.status() == ReviewStatus.DUPLICATE) {
+            duplicateOfId = validateRetained(row, in.duplicateOfId());
+            reason = duplicateReason(reason);
+        }
+        row.setStatus(in.status());
+        row.setApprovedScore(in.status()==ReviewStatus.APPROVED ? in.approvedScore() : null);
+        row.setRejectionReason(reason);
+        row.setDuplicateOfId(duplicateOfId);
         row.setReviewerId(access.current().id()); row.setReviewedAt(Instant.now()); row.setUpdatedAt(Instant.now());
-        submissions.save(row); audit(id,"REVIEWED",in.status()+" score="+row.getApprovedScore()+" reason="+row.getRejectionReason()); changed(row); return row;
+        submissions.save(row);
+        if (in.status() == ReviewStatus.DUPLICATE) {
+            // 重复判定写入独立审计动作：保留原始申报内容快照、审核人、判定时间与保留条目，便于复议回溯。
+            log(id,row.getStudentId(),row.getPeriodId(),"DUPLICATE_MARKED",
+                    "重复申报，不予计分；保留申报=" + (duplicateOfId == null ? "未指定" : "#" + duplicateOfId)
+                            + "；依据=" + reason + "；内容快照=" + contentSnapshot(row));
+        } else {
+            log(id,row.getStudentId(),row.getPeriodId(),"REVIEWED",
+                    in.status()+" score="+row.getApprovedScore()+" reason="+row.getRejectionReason());
+        }
+        changed(row); return row;
     }
     public List<EvaluationSubmission> batchReview(BatchReviewInput in) {
         access.requireReviewer(); require(in!=null && in.ids()!=null && !in.ids().isEmpty() && in.ids().size()<=200,"批量审核数量必须为1至200");
@@ -139,9 +170,98 @@ public class EvaluationSubmissionService {
         if (submissions.existsById(id)) requireReadableSubmission(id); else access.requireReviewer();
         return audits.findBySubmissionIdOrderByCreatedAtAsc(id);
     }
+
+    /** 软提醒候选：同类别必选，标题归一化后相同也视为同一事项；不改变任何数据。 */
+    private DuplicateHint buildHint(Long studentId, Long periodId, EvaluationCategory category, String title, Long excludeId) {
+        String normalizedTitle = normalizedTitle(title);
+        Map<Long, DuplicateCandidate> candidates = new LinkedHashMap<>();
+        for (var other : submissions.findByPeriodIdAndStudentId(periodId, studentId)) {
+            if (Objects.equals(other.getId(), excludeId)) continue;
+            boolean sameCategory = other.getCategory() == category;
+            boolean sameTitle = !normalizedTitle.isEmpty() && normalizedTitle.equals(normalizedTitle(other.getTitle()));
+            if (!sameCategory && !sameTitle) continue;
+            candidates.putIfAbsent(other.getId(), new DuplicateCandidate(other.getId(), other.getTitle(),
+                    other.getCategory(), other.getStatus(), other.getUpdatedAt(), sameCategory ? "CATEGORY" : "TITLE"));
+        }
+        List<DuplicateCandidate> ordered = candidates.values().stream()
+                .sorted(Comparator.comparingInt((DuplicateCandidate c) -> c.status() == ReviewStatus.PENDING ? 0 : 1)
+                        .thenComparing(DuplicateCandidate::updatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
+                .limit(20)
+                .toList();
+        if (ordered.isEmpty()) return new DuplicateHint(false, null, List.of());
+        DuplicateCandidate pending = ordered.stream().filter(c -> c.status() == ReviewStatus.PENDING).findFirst().orElse(null);
+        DuplicateCandidate example = pending != null ? pending : ordered.get(0);
+        String scope = pending != null ? "该类别" : "该类别或该事项";
+        String state = pending != null ? "在审记录" : "历史申报记录";
+        String message = scope + "你已有一条" + state + "（#" + example.id() + " "
+                + (example.title() == null ? "未命名" : example.title()) + "，"
+                + statusLabel(example.status()) + "），确认是否重复申报？";
+        return new DuplicateHint(true, message, ordered);
+    }
+
+    private Long validateRetained(EvaluationSubmission row, Long duplicateOfId) {
+        if (duplicateOfId == null) return null;
+        require(!duplicateOfId.equals(row.getId()), "不能将申报指定为自身重复");
+        var retained = submissions.findById(duplicateOfId)
+                .orElseThrow(() -> BizException.badRequest("保留的申报不存在"));
+        require(retained.getStudentId().equals(row.getStudentId()) && retained.getPeriodId().equals(row.getPeriodId()),
+                "保留的申报必须属于同一学生和周期");
+        require(retained.getStatus() != ReviewStatus.DUPLICATE, "不能保留已标记为重复的申报");
+        return duplicateOfId;
+    }
+
+    /** 统一审核意见口径，保证数据库里始终带“重复申报，不予计分”前缀，且必须有判定依据。 */
+    private static String duplicateReason(String reason) {
+        String prefix = DUPLICATE_REASON_PREFIX + "：";
+        String body = reason.startsWith(DUPLICATE_REASON_PREFIX)
+                ? reason.substring(DUPLICATE_REASON_PREFIX.length()).replaceFirst("^[：:]\\s*", "")
+                : reason;
+        require(!body.isBlank(), "重复申报必须说明判定依据");
+        int max = 1000 - prefix.length();
+        return prefix + (body.length() > max ? body.substring(0, max) : body);
+    }
+
+    private static String candidateSummary(DuplicateHint hint) {
+        String joined = hint.candidates().stream().limit(5)
+                .map(c -> "#" + c.id() + "(" + statusLabel(c.status()) + ")")
+                .collect(Collectors.joining("、"));
+        int rest = hint.candidates().size() - Math.min(5, hint.candidates().size());
+        return joined + (rest > 0 ? " 等" + hint.candidates().size() + "条" : "");
+    }
+
+    private static String contentSnapshot(EvaluationSubmission row) {
+        return "title=" + (row.getTitle() == null ? "" : row.getTitle())
+                + "; category=" + row.getCategory()
+                + "; description=" + abbreviate(row.getDescription(), 1200);
+    }
+
+    private static String abbreviate(String value, int max) {
+        if (value == null) return "";
+        return value.length() <= max ? value : value.substring(0, max) + "…";
+    }
+
+    private static String normalizedTitle(String value) {
+        if (value == null) return "";
+        return Normalizer.normalize(value, Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT)
+                .replaceAll("[\\p{P}\\s]+", "");
+    }
+
+    private static String statusLabel(ReviewStatus status) {
+        if (status == null) return "未知状态";
+        return switch (status) {
+            case PENDING -> "待审核";
+            case APPROVED -> "已通过";
+            case REJECTED -> "已驳回";
+            case DUPLICATE -> "重复申报";
+        };
+    }
+
     private void log(Long submissionId,Long studentId,Long periodId,String action,String detail) {
         var a=new EvaluationAudit(); a.setSubmissionId(submissionId);a.setStudentId(studentId);a.setPeriodId(periodId);
-        a.setActorUserId(access.current().id());a.setAction(action);a.setDetail(detail);a.setCreatedAt(Instant.now());audits.save(a);
+        var u=access.current();
+        a.setActorUserId(u.id());a.setActorAccount(u.account());a.setActorName(u.name());
+        a.setAction(action);a.setDetail(detail);a.setCreatedAt(Instant.now());audits.save(a);
     }
     static void validateReview(ReviewInput in) {
         require(in!=null && in.status()!=null,"审核状态必填");
@@ -150,16 +270,18 @@ public class EvaluationSubmissionService {
             require(in.approvedScore().scale()<=4 && in.approvedScore().abs().compareTo(new BigDecimal("99999999.9999"))<=0,"分数最多8位整数和4位小数");
         } else require(in.approvedScore()==null,"非通过状态不得填写有效分数");
         if(in.status()==ReviewStatus.REJECTED || in.status()==ReviewStatus.DUPLICATE) text(in.rejectionReason(),1000,"拒绝或重复理由");
+        if(in.status()!=ReviewStatus.DUPLICATE) require(in.duplicateOfId()==null,"仅重复申报可指定保留条目");
     }
     static void writable(EvaluationPeriod p,EvaluationStudent s,boolean submissionWindow) {
         require(!p.isArchived(),"归档周期禁止修改"); require(!s.isGraduatedFrozen(),"毕业冻结学生禁止修改");
         require(p.getClassName().equals(s.getClassName()),"学生班级与周期不匹配");
         if(submissionWindow) {
-            Instant now=Instant.now(); require(p.isEnabled() && !now.isBefore(p.getOpenAt()) && now.isBefore(p.getCloseAt()),"申报通道未开放");
+            require(p.isAcceptingWrites(Instant.now()),"申报通道未开放或已关闭");
         }
     }
     private void resetReview(EvaluationSubmission row) {
-        row.setStatus(ReviewStatus.PENDING);row.setApprovedScore(null);row.setRejectionReason(null);row.setReviewerId(null);row.setReviewedAt(null);row.setUpdatedAt(Instant.now());
+        row.setStatus(ReviewStatus.PENDING);row.setApprovedScore(null);row.setRejectionReason(null);
+        row.setDuplicateOfId(null);row.setReviewerId(null);row.setReviewedAt(null);row.setUpdatedAt(Instant.now());
     }
     private void changed(EvaluationSubmission row) { events.publishEvent(new EvaluationChangedEvent(row.getPeriodId(),row.getStudentId(),EvaluationChangedEvent.Kind.STUDENT_CHANGED)); }
     private void closed(EvaluationPeriod p) { events.publishEvent(new EvaluationChangedEvent(p.getId(),null,EvaluationChangedEvent.Kind.PERIOD_CLOSED)); }

@@ -13,6 +13,10 @@ public class EvaluationAudit {
     private Long studentId;
     private Long periodId;
     private Long actorUserId;
+    @Column(length = 64)
+    private String actorAccount;
+    @Column(length = 64)
+    private String actorName;
     private String action;
     @Column(length = 4000)
     private String detail;
@@ -27,6 +31,10 @@ public class EvaluationAudit {
     public void setPeriodId(Long periodId) { this.periodId = periodId; }
     public Long getActorUserId() { return actorUserId; }
     public void setActorUserId(Long actorUserId) { this.actorUserId = actorUserId; }
+    public String getActorAccount() { return actorAccount; }
+    public void setActorAccount(String actorAccount) { this.actorAccount = actorAccount; }
+    public String getActorName() { return actorName; }
+    public void setActorName(String actorName) { this.actorName = actorName; }
     public String getAction() { return action; }
     public void setAction(String action) { this.action = action; }
     public String getDetail() { return detail; }

@@ -5,4 +5,5 @@ import java.util.*;
 import java.time.Instant;
 public interface EvaluationAuditRepository extends JpaRepository<EvaluationAudit, Long> {
     List<EvaluationAudit> findByCreatedAtGreaterThanEqualAndCreatedAtLessThan(Instant start, Instant end); List<EvaluationAudit> findBySubmissionIdOrderByCreatedAtAsc(Long submissionId);
+    List<EvaluationAudit> findByPeriodIdOrderByCreatedAtAsc(Long periodId);
 }

@@ -29,6 +29,11 @@ public class BizException extends RuntimeException {
         return new BizException(401, what);
     }
 
+    /** 资源当前状态不允许该操作，例如水印尚未生成时预览材料。 */
+    public static BizException conflict(String what) {
+        return new BizException(409, what);
+    }
+
     public int getCode() {
         return code;
     }

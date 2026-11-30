@@ -24,6 +24,8 @@ public class EvaluationSubmission {
     private ReviewStatus status;
     @Column(length = 1000)
     private String rejectionReason;
+    /** 判定为重复申报时，审核人指定保留的申报ID；未指定时为空。 */
+    private Long duplicateOfId;
     private Long reviewerId;
     private Instant reviewedAt;
     private Instant updatedAt;
@@ -45,6 +47,8 @@ public class EvaluationSubmission {
     public void setStatus(ReviewStatus status) { this.status = status; }
     public String getRejectionReason() { return rejectionReason; }
     public void setRejectionReason(String rejectionReason) { this.rejectionReason = rejectionReason; }
+    public Long getDuplicateOfId() { return duplicateOfId; }
+    public void setDuplicateOfId(Long duplicateOfId) { this.duplicateOfId = duplicateOfId; }
     public Long getReviewerId() { return reviewerId; }
     public void setReviewerId(Long reviewerId) { this.reviewerId = reviewerId; }
     public Instant getReviewedAt() { return reviewedAt; }
