@@ -34,11 +34,13 @@ class EvaluationSubmissionServiceTest {
         assertThrows(BizException.class,()->EvaluationSubmissionService.validateReview(new EvaluationSubmissionService.ReviewInput(ReviewStatus.DUPLICATE,null,null,null,List.of("DUPLICATE_SUBMISSION"),null)));
         assertThrows(BizException.class,()->EvaluationSubmissionService.validateReview(new EvaluationSubmissionService.ReviewInput(ReviewStatus.REJECTED,null,null,null,List.of("NOT_A_REASON"),null)));
     }
-    @Test void archivedAndGraduatedAlwaysBlockWritesIncludingReview() {
+    @Test void archivedAlwaysBlocksButFrozenOnlyBlocksStudentWrites() {
         var p=period();var s=student();p.setArchived(true);
         assertThrows(BizException.class,()->EvaluationSubmissionService.writable(p,s,false));
         p.setArchived(false);s.setGraduatedFrozen(true);
-        assertThrows(BizException.class,()->EvaluationSubmissionService.writable(p,s,false));
+        // 冻结只拦截学生侧申报写入；冻结前在途申报仍必须允许审核人继续审核。
+        assertThrows(BizException.class,()->EvaluationSubmissionService.writable(p,s,true));
+        assertDoesNotThrow(()->EvaluationSubmissionService.writable(p,s,false));
     }
     @Test void closedWindowBlocksStudentButAllowsReviewUntilArchive() {
         var p=period();var s=student();p.setCloseAt(Instant.now().minusSeconds(1));
