@@ -23,7 +23,13 @@ import java.util.Base64;
 @Component
 public class WatermarkClient {
     public record Content(String studentName, String studentNumber, String className,
-                          String academicYear, String term, String submittedAt, String extraText) {}
+                          String academicYear, String term, String submittedAt, String extraText,
+                          String label) {
+        public Content(String studentName, String studentNumber, String className,
+                       String academicYear, String term, String submittedAt, String extraText) {
+            this(studentName, studentNumber, className, academicYear, term, submittedAt, extraText, null);
+        }
+    }
     public record Style(String position, int opacity, int fontSize, int angle, String color, int tileGap) {}
     public record Result(byte[] bytes, String contentType, String extension) {}
 

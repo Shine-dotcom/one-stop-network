@@ -15,6 +15,9 @@ public interface SurveyRepository extends JpaRepository<Survey, Long> {
     /** 全部列表（管理员） */
     List<Survey> findAllByOrderByIdDesc();
 
+    /** 正在接收答卷的问卷（学生端可填写列表） */
+    List<Survey> findByStatusOrderByIdDesc(SurveyStatus status);
+
     /** 到达截止时间、仍在接收答卷的问卷（定时自动关闭） */
     List<Survey> findByStatusAndDeadlineBefore(SurveyStatus status, Instant now);
 }

@@ -9,5 +9,7 @@ public interface SurveyQuestionRepository extends JpaRepository<SurveyQuestion, 
 
     List<SurveyQuestion> findBySurveyIdOrderBySortOrderAsc(Long surveyId);
 
+    long countBySurveyId(Long surveyId);
+
     void deleteBySurveyId(Long surveyId);
 }

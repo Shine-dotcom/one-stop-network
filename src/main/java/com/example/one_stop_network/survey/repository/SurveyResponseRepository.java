@@ -10,10 +10,12 @@ public interface SurveyResponseRepository extends JpaRepository<SurveyResponse, 
 
     List<SurveyResponse> findBySurveyIdOrderByIdDesc(Long surveyId);
 
-    /** 绑定学号问卷：一人一份的唯一性判断 */
+    /** 绑定学号问卷：一人一人的唯一性判断 */
     Optional<SurveyResponse> findBySurveyIdAndStudentNo(Long surveyId, String studentNo);
 
     boolean existsBySurveyIdAndRespondentId(Long surveyId, Long respondentId);
+
+    Optional<SurveyResponse> findFirstBySurveyIdAndRespondentId(Long surveyId, Long respondentId);
 
     long countBySurveyId(Long surveyId);
 
