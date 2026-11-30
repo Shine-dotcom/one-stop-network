@@ -11,7 +11,11 @@ public enum RoleType {
     ADMIN("ROLE_ADMIN", "管理员"),
     SCHOOL_LEADER("ROLE_SCHOOL_LEADER", "校领导"),
     TEACHER("ROLE_TEACHER", "普通老师"),
-    STUDENT("ROLE_STUDENT", "学生会/班委");
+    STUDENT("ROLE_STUDENT", "学生会/班委"),
+    /** 学生角色权限等级（名单导入后由辅导员/超管调整，见 StudentRoleLevel）。 */
+    CLASS_COMMITTEE("ROLE_CLASS_COMMITTEE", "班委"),
+    STUDENT_UNION("ROLE_STUDENT_UNION", "院学生会"),
+    SCHOOL_UNION("ROLE_SCHOOL_UNION", "校学生会");
 
     private final String authority;
     private final String label;

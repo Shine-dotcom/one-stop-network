@@ -6,6 +6,7 @@ import com.example.one_stop_network.evaluation.domain.EvaluationSubmission;
 import com.example.one_stop_network.evaluation.grade.domain.EvaluationGradeImport;
 import com.example.one_stop_network.evaluation.material.EvaluationMaterial;
 import com.example.one_stop_network.evaluation.material.WatermarkStyle;
+import com.example.one_stop_network.evaluation.roster.StudentImportBatch;
 
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
@@ -91,9 +92,39 @@ public final class AuditSnapshots {
                 "userId", s.getUserId(),
                 "studentNumber", s.getStudentNumber(),
                 "className", s.getClassName(),
+                "college", s.getCollege(),
+                "major", s.getMajor(),
+                "gender", s.getGender(),
+                "enrollmentYear", s.getEnrollmentYear(),
+                "phone", s.getPhone(),
+                "rosterActive", s.isRosterActive(),
                 "graduatedFrozen", s.isGraduatedFrozen(),
                 "frozenAt", s.getFrozenAt(),
                 "frozenReason", s.getFrozenReason());
+    }
+
+    public static LinkedHashMap<String, String> studentImport(StudentImportBatch b) {
+        if (b == null) return of();
+        return of(
+                "id", b.getId(),
+                "originalFilename", b.getOriginalFilename(),
+                "fileSha256", b.getFileSha256(),
+                "fileSize", b.getFileSize(),
+                "mode", b.getMode(),
+                "duplicatePolicy", b.getDuplicatePolicy(),
+                "status", b.getStatus(),
+                "totalRows", b.getTotalRows(),
+                "newRows", b.getNewRows(),
+                "updateRows", b.getUpdateRows(),
+                "skipRows", b.getSkipRows(),
+                "errorRows", b.getErrorRows(),
+                "removeRows", b.getRemoveRows(),
+                "createdRows", b.getCreatedRows(),
+                "updatedRows", b.getUpdatedRows(),
+                "skippedRows", b.getSkippedRows(),
+                "removedRows", b.getRemovedRows(),
+                "uploadedBy", b.getUploadedBy(),
+                "confirmedAt", b.getConfirmedAt());
     }
 
     public static LinkedHashMap<String, String> gradeImport(EvaluationGradeImport b) {

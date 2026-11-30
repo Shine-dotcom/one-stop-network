@@ -1,6 +1,7 @@
 package com.example.one_stop_network.auth.controller;
 
 import com.example.one_stop_network.auth.dto.AuthUserView;
+import com.example.one_stop_network.auth.dto.ChangePasswordRequest;
 import com.example.one_stop_network.auth.dto.LoginRequest;
 import com.example.one_stop_network.auth.service.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -36,6 +37,12 @@ public class AuthController {
     @GetMapping("/me")
     public AuthUserView me(Authentication authentication) {
         return authService.currentUser(authentication);
+    }
+
+    /** 修改密码：首次登录强制改密与日常修改密码共用；成功后 mustChangePassword 变 false。 */
+    @PostMapping("/password")
+    public AuthUserView changePassword(@RequestBody ChangePasswordRequest body, Authentication authentication) {
+        return authService.changePassword(authentication, body);
     }
 
     @PostMapping("/logout")

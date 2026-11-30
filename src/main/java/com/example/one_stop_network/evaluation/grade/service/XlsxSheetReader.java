@@ -31,6 +31,17 @@ public class XlsxSheetReader {
     private static final long MAX_UNCOMPRESSED_BYTES = 50L * 1024 * 1024;
 
     public List<List<String>> read(InputStream input) {
+        return readRows(input).stream().map(SheetRow::values).toList();
+    }
+
+    /** 带 Excel 原始行号的一行数据，供需要提示“第 N 行错误”的导入场景使用。 */
+    public record SheetRow(int rowNumber, List<String> values) {}
+
+    /**
+     * 与 {@link #read(InputStream)} 相同，但保留每行在 Excel 中的真实行号。
+     * 空行不会出现在 XML 中，因此行号不能简单用下标推导。
+     */
+    public List<SheetRow> readRows(InputStream input) {
         Map<String, byte[]> entries = unzip(input);
         String sheetPath = entries.keySet().stream()
                 .filter(name -> name.matches("xl/worksheets/sheet\\d+\\.xml"))
@@ -74,11 +85,11 @@ public class XlsxSheetReader {
         return values;
     }
 
-    private List<List<String>> parseSheet(byte[] xml, List<String> shared) {
+    private List<SheetRow> parseSheet(byte[] xml, List<String> shared) {
         Document document = parse(xml);
         NodeList rows = document.getElementsByTagName("row");
         if (rows.getLength() > MAX_ROWS) throw BizException.badRequest("成绩表最多支持 " + MAX_ROWS + " 行");
-        List<List<String>> result = new ArrayList<>();
+        List<SheetRow> result = new ArrayList<>();
         for (int i = 0; i < rows.getLength(); i++) {
             Element row = (Element) rows.item(i);
             if (i >= MAX_ROWS) break;
@@ -91,9 +102,21 @@ public class XlsxSheetReader {
                 while (values.size() <= column) values.add("");
                 values.set(column, cellValue(cell, shared));
             }
-            result.add(values);
+            result.add(new SheetRow(rowNumber(row, result.size() + 1), values));
         }
         return result;
+    }
+
+    /** 优先使用 row 的 r 属性（真实行号），缺失时退回顺序号。 */
+    private static int rowNumber(Element row, int fallback) {
+        String attribute = row.getAttribute("r");
+        if (attribute == null || attribute.isBlank()) return fallback;
+        try {
+            int value = Integer.parseInt(attribute.trim());
+            return value > 0 ? value : fallback;
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
     }
 
     private String cellValue(Element cell, List<String> shared) {

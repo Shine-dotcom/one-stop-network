@@ -38,6 +38,16 @@ public class User {
     @Column(nullable = false)
     private Boolean enabled = true;
 
+    /**
+     * 必须修改初始密码：由管理员批量导入 / 手动新增创建的账号置为 true，
+     * 登录后前端强制进入修改密码页，未修改前不能进入业务页面。
+     */
+    @Column(nullable = false, columnDefinition = "boolean default false")
+    private Boolean mustChangePassword = false;
+
+    /** 最近一次修改密码的时间（审计用；种子账号可能为空）。 */
+    private Instant passwordChangedAt;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -88,6 +98,22 @@ public class User {
 
     public void setEnabled(Boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public Boolean getMustChangePassword() {
+        return mustChangePassword;
+    }
+
+    public void setMustChangePassword(Boolean mustChangePassword) {
+        this.mustChangePassword = mustChangePassword;
+    }
+
+    public Instant getPasswordChangedAt() {
+        return passwordChangedAt;
+    }
+
+    public void setPasswordChangedAt(Instant passwordChangedAt) {
+        this.passwordChangedAt = passwordChangedAt;
     }
 
     public Instant getCreatedAt() {

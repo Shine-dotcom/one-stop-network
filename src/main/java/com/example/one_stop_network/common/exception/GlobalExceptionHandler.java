@@ -17,6 +17,14 @@ public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    @ExceptionHandler(PasswordChangeRequiredException.class)
+    public ResponseEntity<Map<String, Object>> handlePasswordChangeRequired(PasswordChangeRequiredException ex) {
+        // 与其它 403 区分：codes 带上 PASSWORD_CHANGE_REQUIRED，前端据此强制跳转改密页。
+        return ResponseEntity.status(ex.getCode())
+                .body(Map.of("code", ex.getCode(), "message", ex.getMessage(),
+                        "codes", java.util.List.of("PASSWORD_CHANGE_REQUIRED")));
+    }
+
     @ExceptionHandler(BizException.class)
     public ResponseEntity<Map<String, Object>> handleBiz(BizException ex) {
         return ResponseEntity.status(ex.getCode())

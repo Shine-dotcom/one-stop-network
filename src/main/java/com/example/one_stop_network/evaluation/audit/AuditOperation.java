@@ -29,8 +29,27 @@ public enum AuditOperation {
     STUDENT_FROZEN("冻结学生账号", AuditCategory.UPDATE, AuditObjectType.STUDENT),
     /** 管理员手动解冻（延期毕业、复学等），必须备注原因。 */
     STUDENT_UNFROZEN("解冻学生账号", AuditCategory.UPDATE, AuditObjectType.STUDENT),
+    /** 全量覆盖导入时，未出现在新名单中的学生被移出在册（保留成绩与历史申报）。 */
+    STUDENT_ROSTER_REMOVED("名单外移出学生", AuditCategory.UPDATE, AuditObjectType.STUDENT),
 
     CREATE_STUDENT("新增学生档案", AuditCategory.CREATE, AuditObjectType.STUDENT),
+    /** 学生名单导入确认入库：操作人、时间、文件名、行数、成功/失败条数与处理模式一并留痕。 */
+    STUDENT_IMPORTED("导入学生名单", AuditCategory.CREATE, AuditObjectType.STUDENT_IMPORT),
+    STUDENT_IMPORT_CANCELLED("取消学生导入", AuditCategory.DELETE, AuditObjectType.STUDENT_IMPORT),
+
+    /** 师生档案的教师部分：新增/编辑/停用/导入，与新增学生档案同等级留痕。 */
+    CREATE_TEACHER("新增教师档案", AuditCategory.CREATE, AuditObjectType.TEACHER),
+    UPDATE_TEACHER("修改教师档案", AuditCategory.UPDATE, AuditObjectType.TEACHER),
+    TEACHER_DISABLED("停用教师账号", AuditCategory.UPDATE, AuditObjectType.TEACHER),
+    TEACHER_IMPORTED("导入教师名单", AuditCategory.CREATE, AuditObjectType.TEACHER_IMPORT),
+    TEACHER_ROSTER_REMOVED("名单外移出教师", AuditCategory.UPDATE, AuditObjectType.TEACHER),
+
+    /** 管理员把账号重置为初始密码：下次登录强制修改（学生账号对象类型为 STUDENT，教师为 TEACHER）。 */
+    PASSWORD_RESET("重置账号为初始密码", AuditCategory.UPDATE, AuditObjectType.USER_ROLE),
+
+    /** 撤销导入：回滚该批次新增的账号、被更新的档案与名单外移出，保留导入与撤销两条记录。 */
+    STUDENT_IMPORT_ROLLED_BACK("撤销学生导入", AuditCategory.DELETE, AuditObjectType.STUDENT_IMPORT),
+    TEACHER_IMPORT_ROLLED_BACK("撤销教师导入", AuditCategory.DELETE, AuditObjectType.TEACHER_IMPORT),
     CREATE_PERIOD("创建申报周期", AuditCategory.CREATE, AuditObjectType.PERIOD),
     SUBMIT_SUBMISSION("提交申报", AuditCategory.CREATE, AuditObjectType.SUBMISSION),
     MATERIAL_UPLOADED("上传材料", AuditCategory.CREATE, AuditObjectType.MATERIAL),

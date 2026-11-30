@@ -34,3 +34,7 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# 学生名单导入原件留存目录（按 SHA-256 落盘，运行期生成）
+/data/
+/data/student-imports/

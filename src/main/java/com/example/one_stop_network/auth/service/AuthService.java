@@ -1,6 +1,7 @@
 package com.example.one_stop_network.auth.service;
 
 import com.example.one_stop_network.auth.dto.AuthUserView;
+import com.example.one_stop_network.auth.dto.ChangePasswordRequest;
 import com.example.one_stop_network.auth.dto.LoginRequest;
 import com.example.one_stop_network.auth.entity.User;
 import com.example.one_stop_network.auth.repository.UserRepository;
@@ -116,6 +117,42 @@ public class AuthService {
                 frozen ? "FROZEN" : "ACTIVE",
                 frozen ? AuthUserView.FROZEN_MESSAGE : null,
                 frozen ? student.getFrozenReason() : null,
-                frozen ? student.getFrozenAt() : null);
+                frozen ? student.getFrozenAt() : null,
+                Boolean.TRUE.equals(user.getMustChangePassword()));
+    }
+
+    /** 修改密码：校验原密码、新密码强度与不重复后更新，并清除“必须改密”标记。 */
+    public AuthUserView changePassword(Authentication authentication, ChangePasswordRequest req) {
+        if (authentication == null || !authentication.isAuthenticated())
+            throw BizException.unauthorized("未登录");
+        if (req == null) throw BizException.badRequest("请填写原密码与新密码");
+        User user = userRepository.findByUsername(authentication.getName())
+                .orElseThrow(() -> BizException.unauthorized("账号不存在"));
+        String oldPassword = req.oldPassword() == null ? "" : req.oldPassword();
+        String newPassword = req.newPassword() == null ? "" : req.newPassword();
+        if (!passwordEncoder.matches(oldPassword, user.getPassword()))
+            throw BizException.badRequest("原密码不正确");
+        if (newPassword.length() < 6 || newPassword.length() > 32)
+            throw BizException.badRequest("新密码长度需为 6~32 位");
+        if (newPassword.trim().length() != newPassword.length())
+            throw BizException.badRequest("新密码首尾不能包含空格");
+        if (newPassword.equals(oldPassword))
+            throw BizException.badRequest("新密码不能与原密码相同");
+        if (newPassword.equals(user.getUsername()))
+            throw BizException.badRequest("新密码不能与账号（学号/工号）相同");
+
+        user.setPassword(passwordEncoder.encode(newPassword));
+        user.setMustChangePassword(false);
+        user.setPasswordChangedAt(java.time.Instant.now());
+        userRepository.save(user);
+        return toView(user, studentOf(user));
+    }
+
+    /** 管理员重置为初始密码：账号下次登录必须修改。 */
+    public User resetToInitialPassword(User user, String initialPassword) {
+        user.setPassword(passwordEncoder.encode(initialPassword));
+        user.setMustChangePassword(true);
+        user.setPasswordChangedAt(null);
+        return userRepository.save(user);
     }
 }
