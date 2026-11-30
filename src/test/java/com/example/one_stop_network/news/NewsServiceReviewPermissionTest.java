@@ -15,6 +15,7 @@ import com.example.one_stop_network.news.repository.NewsRepository;
 import com.example.one_stop_network.news.repository.NewsReviewRecordRepository;
 import com.example.one_stop_network.news.repository.NewsTransitionLogRepository;
 import com.example.one_stop_network.news.service.NewsService;
+import com.example.one_stop_network.news.file.NewsFileService;
 import com.example.one_stop_network.security.CurrentUser;
 import com.example.one_stop_network.security.CurrentUserResolver;
 import org.junit.jupiter.api.Test;
@@ -48,7 +49,8 @@ class NewsServiceReviewPermissionTest {
         when(newsRepository.save(any(News.class))).thenAnswer(inv -> inv.getArgument(0));
         when(reviewRecordRepository.save(any(NewsReviewRecord.class))).thenAnswer(inv -> inv.getArgument(0));
         return new NewsService(newsRepository, columnRepository, reviewRecordRepository,
-                deleteLogRepository, transitionLogRepository, currentUserResolver, 4, 0.9);
+                deleteLogRepository, transitionLogRepository, currentUserResolver,
+                mock(NewsFileService.class), 4, 0.9);
     }
 
     @Test
