@@ -57,6 +57,15 @@ public enum AuditOperation {
     GRADE_IMPORTED("导入成绩批次", AuditCategory.CREATE, AuditObjectType.GRADE_IMPORT),
     GRADE_CONFIRMED("确认成绩批次", AuditCategory.UPDATE, AuditObjectType.GRADE_IMPORT),
 
+    /** 问卷截止管理：延长截止时间、管理员提前关闭、到达截止时间自动关闭。 */
+    SURVEY_DEADLINE_EXTENDED("延长问卷截止时间", AuditCategory.UPDATE, AuditObjectType.SURVEY),
+    SURVEY_CLOSED_EARLY("提前关闭问卷", AuditCategory.UPDATE, AuditObjectType.SURVEY),
+    SURVEY_AUTO_CLOSED("问卷到达截止时间自动关闭", AuditCategory.UPDATE, AuditObjectType.SURVEY),
+
+    /** 问卷统计图表：查看与下载均留痕（仅创建者与管理员有权触发）。 */
+    SURVEY_REPORT_VIEWED("查看问卷统计图表", AuditCategory.ACCESS, AuditObjectType.SURVEY),
+    SURVEY_REPORT_EXPORTED("导出问卷统计图表", AuditCategory.EXPORT, AuditObjectType.SURVEY),
+
     AUDIT_LOG_QUERY("检索审计日志", AuditCategory.ACCESS, AuditObjectType.AUDIT_LOG),
     AUDIT_LOG_VIEW("查看审计日志明细", AuditCategory.ACCESS, AuditObjectType.AUDIT_LOG),
     AUDIT_LOG_ARCHIVE_SUMMARY("查看审计学年归档", AuditCategory.ACCESS, AuditObjectType.AUDIT_LOG),

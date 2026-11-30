@@ -1,10 +1,15 @@
 package com.example.one_stop_network.survey.service;
 
 import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.evaluation.audit.AuditEntry;
+import com.example.one_stop_network.evaluation.audit.AuditOperation;
+import com.example.one_stop_network.evaluation.audit.EvaluationAuditService;
 import com.example.one_stop_network.news.enums.RoleType;
 import com.example.one_stop_network.security.CurrentUser;
 import com.example.one_stop_network.security.CurrentUserResolver;
 import com.example.one_stop_network.survey.dto.ReorderRequest;
+import com.example.one_stop_network.survey.dto.SurveyCloseRequest;
+import com.example.one_stop_network.survey.dto.SurveyDeadlineRequest;
 import com.example.one_stop_network.survey.dto.SurveyRequest;
 import com.example.one_stop_network.survey.dto.SurveyValidationView;
 import com.example.one_stop_network.survey.entity.Survey;
@@ -21,6 +26,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -37,8 +43,9 @@ class SurveyServiceTest {
     private final SurveyAnswerRepository answers = mock(SurveyAnswerRepository.class);
     private final SurveyFileRepository files = mock(SurveyFileRepository.class);
     private final CurrentUserResolver currentUser = mock(CurrentUserResolver.class);
+    private final EvaluationAuditService auditLog = mock(EvaluationAuditService.class);
     private final SurveyService service = new SurveyService(surveys, questions, responses, answers, files,
-            currentUser, JsonMapper.builder().build());
+            currentUser, JsonMapper.builder().build(), auditLog);
 
     private final CurrentUser teacher = new CurrentUser(7L, "t001", "王老师", Set.of(RoleType.TEACHER.authority()));
 
@@ -285,6 +292,97 @@ class SurveyServiceTest {
         when(surveys.findById(11L)).thenReturn(Optional.of(survey));
         assertThrows(BizException.class,
                 () -> service.update(11L, new SurveyRequest("调查", null, false, null, List.of())));
+    }
+
+    @Test
+    void publishRejectsSurveyWhoseDeadlineAlreadyPassed() {
+        Survey survey = draft(11L);
+        survey.setDeadline(Instant.now().minusSeconds(60));
+        when(surveys.findById(11L)).thenReturn(Optional.of(survey));
+
+        BizException error = assertThrows(BizException.class, () -> service.publish(11L));
+
+        assertTrue(error.getMessage().contains("截止时间已过"));
+        assertEquals(SurveyStatus.DRAFT, survey.getStatus());
+    }
+
+    @Test
+    void extendDeadlineReopensClosedSurveyAndWritesAudit() {
+        Survey survey = draft(11L);
+        survey.setStatus(SurveyStatus.CLOSED);
+        survey.setDeadline(Instant.now().minusSeconds(60));
+        when(surveys.findById(11L)).thenReturn(Optional.of(survey));
+        when(questions.findBySurveyIdOrderBySortOrderAsc(11L)).thenReturn(List.of());
+
+        Instant newDeadline = Instant.now().plusSeconds(3600);
+        service.extendDeadline(11L, new SurveyDeadlineRequest(newDeadline.toString(), "学生反映打不开"));
+
+        assertEquals(SurveyStatus.PUBLISHED, survey.getStatus());
+        assertEquals(newDeadline, survey.getDeadline());
+        ArgumentCaptor<AuditEntry> entry = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(auditLog).record(entry.capture());
+        assertEquals(AuditOperation.SURVEY_DEADLINE_EXTENDED, entry.getValue().getOperation());
+        assertEquals("学生反映打不开", entry.getValue().getReason());
+        assertTrue(entry.getValue().getChanges().contains("进行中"));
+    }
+
+    @Test
+    void extendDeadlineRejectsShorterOrPastDeadline() {
+        Survey survey = draft(11L);
+        survey.setStatus(SurveyStatus.PUBLISHED);
+        Instant current = Instant.now().plusSeconds(7200);
+        survey.setDeadline(current);
+        when(surveys.findById(11L)).thenReturn(Optional.of(survey));
+
+        assertThrows(BizException.class, () -> service.extendDeadline(11L,
+                new SurveyDeadlineRequest(current.minusSeconds(60).toString(), null)));
+        assertThrows(BizException.class, () -> service.extendDeadline(11L,
+                new SurveyDeadlineRequest(Instant.now().minusSeconds(60).toString(), null)));
+        assertEquals(current, survey.getDeadline());
+        verify(auditLog, never()).record(any());
+    }
+
+    @Test
+    void closeEarlyStopsAcceptingResponsesAndWritesAudit() {
+        Survey survey = draft(11L);
+        survey.setStatus(SurveyStatus.PUBLISHED);
+        survey.setDeadline(Instant.now().plusSeconds(7200));
+        when(surveys.findById(11L)).thenReturn(Optional.of(survey));
+        when(questions.findBySurveyIdOrderBySortOrderAsc(11L)).thenReturn(List.of());
+
+        service.closeEarly(11L, new SurveyCloseRequest("活动取消"));
+
+        assertEquals(SurveyStatus.CLOSED, survey.getStatus());
+        ArgumentCaptor<AuditEntry> entry = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(auditLog).record(entry.capture());
+        assertEquals(AuditOperation.SURVEY_CLOSED_EARLY, entry.getValue().getOperation());
+        assertEquals("活动取消", entry.getValue().getReason());
+    }
+
+    @Test
+    void closeEarlyRejectsSurveyThatIsNotPublished() {
+        Survey survey = draft(11L);
+        when(surveys.findById(11L)).thenReturn(Optional.of(survey));
+
+        assertThrows(BizException.class, () -> service.closeEarly(11L, null));
+        assertEquals(SurveyStatus.DRAFT, survey.getStatus());
+        verify(auditLog, never()).record(any());
+    }
+
+    @Test
+    void autoCloseOnlyClosesExpiredPublishedSurveyAndLogsAsSystem() {
+        Survey expired = draft(11L);
+        expired.setStatus(SurveyStatus.PUBLISHED);
+        expired.setDeadline(Instant.now().minusSeconds(1));
+        when(surveys.findById(11L)).thenReturn(Optional.of(expired));
+
+        service.autoCloseOne(11L);
+
+        assertEquals(SurveyStatus.CLOSED, expired.getStatus());
+        ArgumentCaptor<AuditEntry> entry = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(auditLog).record(entry.capture());
+        assertEquals(AuditOperation.SURVEY_AUTO_CLOSED, entry.getValue().getOperation());
+        assertTrue(entry.getValue().isSystem());
     }
 }
 

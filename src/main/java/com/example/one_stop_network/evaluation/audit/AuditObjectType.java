@@ -15,6 +15,8 @@ public enum AuditObjectType {
     WATERMARK_STYLE("水印样式"),
     USER_ROLE("角色权限"),
     CALCULATION_TASK("计算任务"),
+    /** 问卷：截止时间调整与提前关闭等管理操作。 */
+    SURVEY("问卷"),
     AUDIT_LOG("审计日志");
 
     private final String label;

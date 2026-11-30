@@ -1,6 +1,8 @@
 package com.example.one_stop_network.survey.controller;
 
 import com.example.one_stop_network.survey.dto.ReorderRequest;
+import com.example.one_stop_network.survey.dto.SurveyCloseRequest;
+import com.example.one_stop_network.survey.dto.SurveyDeadlineRequest;
 import com.example.one_stop_network.survey.dto.SurveyRequest;
 import com.example.one_stop_network.survey.dto.SurveyValidationView;
 import com.example.one_stop_network.survey.dto.SurveyView;
@@ -73,6 +75,25 @@ public class SurveyController {
     @PostMapping("/{id}/publish")
     public void publish(@PathVariable Long id) {
         surveyService.publish(id);
+    }
+
+    /**
+     * 延长截止时间（创建者 / 管理员）。已到截止时间自动关闭的问卷会被重新开启，
+     * 新截止时间对全部学生统一生效；操作写入审计日志。
+     */
+    @PutMapping("/{id}/deadline")
+    public SurveyView extendDeadline(@PathVariable Long id, @RequestBody SurveyDeadlineRequest req) {
+        return surveyService.extendDeadline(id, req);
+    }
+
+    /**
+     * 提前关闭（创建者 / 管理员）：立即停止接收答卷，已提交答卷完整保留；
+     * 操作写入审计日志。
+     */
+    @PostMapping("/{id}/close")
+    public SurveyView closeEarly(@PathVariable Long id,
+                                 @RequestBody(required = false) SurveyCloseRequest req) {
+        return surveyService.closeEarly(id, req);
     }
 
     /** 物理删除问卷（答卷、答案、附件同步清除） */

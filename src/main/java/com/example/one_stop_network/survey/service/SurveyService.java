@@ -1,10 +1,16 @@
 package com.example.one_stop_network.survey.service;
 
 import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.evaluation.audit.AuditEntry;
+import com.example.one_stop_network.evaluation.audit.AuditObjectType;
+import com.example.one_stop_network.evaluation.audit.AuditOperation;
+import com.example.one_stop_network.evaluation.audit.EvaluationAuditService;
 import com.example.one_stop_network.news.enums.RoleType;
 import com.example.one_stop_network.security.CurrentUser;
 import com.example.one_stop_network.security.CurrentUserResolver;
 import com.example.one_stop_network.survey.dto.ReorderRequest;
+import com.example.one_stop_network.survey.dto.SurveyCloseRequest;
+import com.example.one_stop_network.survey.dto.SurveyDeadlineRequest;
 import com.example.one_stop_network.survey.dto.SurveyRequest;
 import com.example.one_stop_network.survey.dto.SurveyValidationView;
 import com.example.one_stop_network.survey.dto.SurveyView;
@@ -23,6 +29,8 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -53,6 +61,9 @@ public class SurveyService {
     private static final int MAX_QUESTIONS = 200;
     private static final int MAX_OPTIONS = 50;
     private static final String DEFAULT_FILE_TYPES = "png,jpg,jpeg,pdf";
+    /** 审计日志中的时间展示统一按北京时间。 */
+    private static final DateTimeFormatter AUDIT_TIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.of("Asia/Shanghai"));
 
     private final SurveyRepository surveyRepository;
     private final SurveyQuestionRepository questionRepository;
@@ -61,6 +72,7 @@ public class SurveyService {
     private final SurveyFileRepository fileRepository;
     private final CurrentUserResolver currentUserResolver;
     private final ObjectMapper objectMapper;
+    private final EvaluationAuditService auditLog;
 
     public SurveyService(SurveyRepository surveyRepository,
                          SurveyQuestionRepository questionRepository,
@@ -68,7 +80,8 @@ public class SurveyService {
                          SurveyAnswerRepository answerRepository,
                          SurveyFileRepository fileRepository,
                          CurrentUserResolver currentUserResolver,
-                         ObjectMapper objectMapper) {
+                         ObjectMapper objectMapper,
+                         EvaluationAuditService auditLog) {
         this.surveyRepository = surveyRepository;
         this.questionRepository = questionRepository;
         this.responseRepository = responseRepository;
@@ -76,6 +89,7 @@ public class SurveyService {
         this.fileRepository = fileRepository;
         this.currentUserResolver = currentUserResolver;
         this.objectMapper = objectMapper;
+        this.auditLog = auditLog;
     }
 
     /** 列表：管理员看全部；其他人看自己创建的（全部状态）+ 已发布的问卷。 */
@@ -179,6 +193,9 @@ public class SurveyService {
         if (survey.getStatus() == SurveyStatus.CLOSED) {
             throw BizException.badRequest("已关闭问卷不可重新发布");
         }
+        if (survey.isDeadlineReached(Instant.now())) {
+            throw BizException.badRequest("截止时间已过，请先延长截止时间再发布");
+        }
         SurveyValidationView result = SurveyValidationView.of(collectIssues(survey));
         if (!result.valid()) {
             String detail = result.issues().stream()
@@ -206,6 +223,63 @@ public class SurveyService {
         surveyRepository.delete(survey);
     }
 
+    /**
+     * 管理员延长截止时间：新时间须晚于当前时间与原截止时间；已到截止时间自动关闭的问卷
+     * 延长期限后重新进入进行中，对全部学生统一生效，已提交答卷不受影响。
+     */
+    @Transactional
+    public SurveyView extendDeadline(Long id, SurveyDeadlineRequest req) {
+        Survey survey = requireOwnerOrAdmin(id);
+        if (survey.getStatus() == SurveyStatus.DRAFT) {
+            throw BizException.badRequest("草稿问卷请在编辑中调整截止时间");
+        }
+        Instant deadline = parseDeadline(req == null ? null : req.deadline());
+        if (deadline == null) {
+            throw BizException.badRequest("请填写新的截止时间");
+        }
+        if (!Instant.now().isBefore(deadline)) {
+            throw BizException.badRequest("新的截止时间必须晚于当前时间");
+        }
+        if (survey.getDeadline() != null && !survey.getDeadline().isBefore(deadline)) {
+            throw BizException.badRequest("新的截止时间需晚于原截止时间；如需立即停止接收请使用提前关闭");
+        }
+        String before = snapshot(survey);
+        String previousDeadline = formatTime(survey.getDeadline());
+        survey.setDeadline(deadline);
+        boolean reopened = survey.getStatus() == SurveyStatus.CLOSED;
+        if (reopened) {
+            survey.setStatus(SurveyStatus.PUBLISHED);
+        }
+        surveyRepository.save(survey);
+        auditLog.record(AuditEntry.of(AuditOperation.SURVEY_DEADLINE_EXTENDED)
+                .object(AuditObjectType.SURVEY, id)
+                .before(before)
+                .after(snapshot(survey))
+                .changes("截止时间 " + previousDeadline + " → " + formatTime(deadline)
+                        + (reopened ? "；状态 已结束 → 进行中" : ""))
+                .reason(trimReason(req.reason(), "管理员延长截止时间")));
+        return toView(survey, true);
+    }
+
+    /** 管理员提前关闭：立即停止接收答卷，已提交答卷完整保留。 */
+    @Transactional
+    public SurveyView closeEarly(Long id, SurveyCloseRequest req) {
+        Survey survey = requireOwnerOrAdmin(id);
+        if (survey.getStatus() != SurveyStatus.PUBLISHED) {
+            throw BizException.badRequest("仅进行中的问卷可提前关闭");
+        }
+        String before = snapshot(survey);
+        survey.setStatus(SurveyStatus.CLOSED);
+        surveyRepository.save(survey);
+        auditLog.record(AuditEntry.of(AuditOperation.SURVEY_CLOSED_EARLY)
+                .object(AuditObjectType.SURVEY, id)
+                .before(before)
+                .after(snapshot(survey))
+                .changes("状态 进行中 → 已结束；截止时间不早于操作时刻")
+                .reason(trimReason(req == null ? null : req.reason(), "管理员提前关闭")));
+        return toView(survey, true);
+    }
+
     /** 定时任务用：已到截止时间、仍处于发布状态的问卷 ID。 */
     @Transactional(readOnly = true)
     public List<Long> listExpiredSurveyIds() {
@@ -213,10 +287,38 @@ public class SurveyService {
                 .stream().map(Survey::getId).toList();
     }
 
-    /** 定时任务用：单个问卷到截止时间自动关闭。 */
+    /** 定时任务用：单个问卷到截止时间自动关闭，并写入系统审计日志。 */
     @Transactional
     public void autoCloseOne(Long id) {
-        surveyRepository.findById(id).ifPresent(s -> s.setStatus(SurveyStatus.CLOSED));
+        surveyRepository.findById(id).ifPresent(survey -> {
+            if (survey.getStatus() != SurveyStatus.PUBLISHED || !survey.isDeadlineReached(Instant.now())) {
+                return;
+            }
+            String before = snapshot(survey);
+            survey.setStatus(SurveyStatus.CLOSED);
+            surveyRepository.save(survey);
+            auditLog.record(AuditEntry.of(AuditOperation.SURVEY_AUTO_CLOSED)
+                    .object(AuditObjectType.SURVEY, survey.getId())
+                    .before(before)
+                    .after(snapshot(survey))
+                    .changes("到达截止时间，状态 进行中 → 已结束")
+                    .system());
+        });
+    }
+
+    /** 审计用问卷状态快照（状态 + 截止时间）。 */
+    private static String snapshot(Survey survey) {
+        return "status=" + survey.getStatus().name() + ", deadline=" + formatTime(survey.getDeadline());
+    }
+
+    private static String formatTime(Instant time) {
+        return time == null ? "未设置" : AUDIT_TIME.format(time);
+    }
+
+    private static String trimReason(String reason, String fallback) {
+        if (reason == null || reason.isBlank()) return fallback;
+        String trimmed = reason.trim();
+        return trimmed.length() > 1000 ? trimmed.substring(0, 1000) : trimmed;
     }
 
     /** 校验当前登录人是否问卷创建者或管理员。 */
@@ -523,7 +625,7 @@ public class SurveyService {
         return new SurveyView(s.getId(), s.getTitle(), s.getDescription(), s.getStatus().name(),
                 s.getCreatorId(), s.getCreatorName(), s.getBindStudentId(),
                 s.getDeadline(), s.getPublishTime(), s.getCreatedAt(),
-                responseCount, questionCount, answered, views);
+                responseCount, questionCount, answered, s.acceptsResponses(Instant.now()), views);
     }
 
     static boolean isChoice(QuestionType type) {

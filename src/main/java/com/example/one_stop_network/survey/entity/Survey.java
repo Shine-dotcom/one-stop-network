@@ -137,6 +137,19 @@ public class Survey {
         return deadline;
     }
 
+    /**
+     * 是否已到截止时刻。到达截止时刻即视为截止，边界值也按「不可再提交」处理，
+     * 避免截止瞬间的并发请求被写入答卷。
+     */
+    public boolean isDeadlineReached(Instant now) {
+        return deadline != null && !now.isBefore(deadline);
+    }
+
+    /** 当前时刻是否仍在接收答卷：已发布且未到截止时刻。 */
+    public boolean acceptsResponses(Instant now) {
+        return status == SurveyStatus.PUBLISHED && !isDeadlineReached(now);
+    }
+
     public void setDeadline(Instant deadline) {
         this.deadline = deadline;
     }
