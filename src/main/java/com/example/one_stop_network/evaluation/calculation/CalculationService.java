@@ -62,6 +62,8 @@ public class CalculationService {
         List<Student> roster=source.students(scope);
         Set<Long> rosterIds=new HashSet<>();
         for(Student student:roster) rosterIds.add(student.studentId());
+        // 智育考试课程分来自本学年/班级已确认的成绩导入；没有批次时为空，按 0 计算。
+        Map<Long,BigDecimal> courseScores=source.courseScores(scope);
         redis.state(generation,"RUNNING",0,roster.size());
         int completed=0;
         for(Student student:roster) {
@@ -73,7 +75,8 @@ public class CalculationService {
             } else if(selected!=null && !selected.contains(student.studentId())) {
                 completed++;redis.state(generation,"RUNNING",completed,roster.size());continue;
             } else {
-                ScoreAlgorithm.Score score=ScoreAlgorithm.calculate(source.approvedRecords(scope,student.studentId()));
+                BigDecimal courseScore=courseScores.getOrDefault(student.studentId(),BigDecimal.ZERO);
+                ScoreAlgorithm.Score score=ScoreAlgorithm.calculate(source.approvedRecords(scope,student.studentId()),courseScore);
                 s=new ScoreSnapshot();
                 s.generation=generation;s.academicYear=scope.academicYear();s.classCode=scope.classCode();s.studentId=student.studentId();s.studentNumber=student.studentNumber();
                 s.moral=score.items().get(Category.MORAL);s.academic=score.items().get(Category.ACADEMIC);s.physical=score.items().get(Category.PHYSICAL);

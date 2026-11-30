@@ -1,8 +1,15 @@
 package com.example.one_stop_network.evaluation.calculation;
 
 import com.example.one_stop_network.evaluation.domain.*;
+import com.example.one_stop_network.evaluation.grade.domain.EvaluationGradeImport;
+import com.example.one_stop_network.evaluation.grade.domain.EvaluationStudentGrade;
+import com.example.one_stop_network.evaluation.grade.domain.GradeImportStatus;
+import com.example.one_stop_network.evaluation.grade.repository.EvaluationGradeImportRepository;
+import com.example.one_stop_network.evaluation.grade.repository.EvaluationStudentGradeRepository;
 import com.example.one_stop_network.evaluation.repository.*;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
 
@@ -12,8 +19,12 @@ public class SubmissionCalculationSource implements CalculationSource {
     private final EvaluationPeriodRepository periods;
     private final EvaluationSubmissionRepository submissions;
     private final EvaluationAuditRepository audits;
-    public SubmissionCalculationSource(EvaluationStudentRepository students,EvaluationPeriodRepository periods,EvaluationSubmissionRepository submissions,EvaluationAuditRepository audits) {
+    private final EvaluationGradeImportRepository gradeImports;
+    private final EvaluationStudentGradeRepository studentGrades;
+    public SubmissionCalculationSource(EvaluationStudentRepository students,EvaluationPeriodRepository periods,EvaluationSubmissionRepository submissions,EvaluationAuditRepository audits,
+                                       EvaluationGradeImportRepository gradeImports,EvaluationStudentGradeRepository studentGrades) {
         this.students=students;this.periods=periods;this.submissions=submissions;this.audits=audits;
+        this.gradeImports=gradeImports;this.studentGrades=studentGrades;
     }
     public Scope scope(Long periodId) {
         EvaluationPeriod p=periods.findById(periodId).orElseThrow(()->new IllegalArgumentException("Unknown evaluation period"));
@@ -46,6 +57,32 @@ public class SubmissionCalculationSource implements CalculationSource {
         return periodsFor(scope).stream()
                 .flatMap(p->submissions.findActiveByPeriodIdAndStudentIdAndStatus(p.getId(),studentId,ReviewStatus.APPROVED).stream())
                 .map(r->new ApprovedRecord(r.getId(),r.getCategory()==EvaluationCategory.PHYSICAL_MENTAL?Category.PHYSICAL:Category.valueOf(r.getCategory().name()),r.getApprovedScore())).toList();
+    }
+    /**
+     * 智育“考试课程分”取自本学年/班级已确认的成绩批次（学期优先取周期口径，缺省全学年）。
+     * 只按学生档案 ID 聚合，未匹配到档案的成绩行不参与计算。
+     */
+    @Override public Map<Long, BigDecimal> courseScores(Scope scope) {
+        List<EvaluationPeriod> matches=periodsFor(scope);
+        if(matches.isEmpty()) return Map.of();
+        String term=matches.get(0).getTerm();
+        Optional<EvaluationGradeImport> latest=confirmedImport(scope,term);
+        if(latest.isEmpty()) return Map.of();
+        Map<Long,BigDecimal> result=new HashMap<>();
+        for(EvaluationStudentGrade grade:studentGrades.findByImportIdOrderByStudentNumberAsc(latest.get().getId())) {
+            if(grade.getMatchedStudentId()!=null && grade.getAcademicScore()!=null)
+                result.put(grade.getMatchedStudentId(),grade.getAcademicScore());
+        }
+        return result;
+    }
+    private Optional<EvaluationGradeImport> confirmedImport(Scope scope,String term) {
+        var firstPage=PageRequest.of(0,1);
+        List<EvaluationGradeImport> rows=gradeImports.findActiveLatest(scope.academicYear(),scope.classCode(),term,GradeImportStatus.CONFIRMED,firstPage);
+        if(rows.isEmpty() && term!=null && !"全学年".equals(term))
+            rows=gradeImports.findActiveLatest(scope.academicYear(),scope.classCode(),"全学年",GradeImportStatus.CONFIRMED,firstPage);
+        if(rows.isEmpty())
+            rows=gradeImports.findActiveByScope(scope.academicYear(),scope.classCode());
+        return rows.stream().filter(g->g.getStatus()==GradeImportStatus.CONFIRMED).findFirst();
     }
     @Override public Set<ChangedStudent> changedStudents(Instant start,Instant end) {
         Set<ChangedStudent> result=new HashSet<>();

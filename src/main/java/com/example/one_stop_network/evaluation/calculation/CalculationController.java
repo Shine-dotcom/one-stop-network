@@ -133,6 +133,12 @@ public class CalculationController {
         out.put("total",mine.total);out.put("classRank",mine.classRank);
         out.put("participating",mine.isParticipating());out.put("classSize",classSize);
         out.put("calculatedAt",mine.calculatedAt);
+        // 智育拆成“考试课程分（成绩导入）+ 奖励分（审核通过申报）”，前端据此解释分数来源。
+        Map<Long,java.math.BigDecimal> courseScores=source().courseScores(scope);
+        java.math.BigDecimal courseBase=courseScores.getOrDefault(mine.studentId,java.math.BigDecimal.ZERO);
+        out.put("academicCourseScore",courseBase);
+        out.put("academicReward",mine.academic.subtract(courseBase));
+        out.put("hasAcademicCourseScore",courseScores.containsKey(mine.studentId));
         return out;
     }
 

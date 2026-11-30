@@ -3,6 +3,7 @@ package com.example.one_stop_network.evaluation.calculation;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -20,6 +21,11 @@ public interface CalculationSource {
     default void lockWritable(Scope scope) { requireWritable(scope); }
     List<Student> students(Scope scope);
     List<ApprovedRecord> approvedRecords(Scope scope, Long studentId);
+    /**
+     * 智育“考试课程分”：来自该学年/班级已确认的成绩导入批次（加权平均分 × 45%），
+     * 按学生档案 ID 汇总；没有确认批次时返回空 Map，计算按 0 处理。
+     */
+    default Map<Long, BigDecimal> courseScores(Scope scope) { return Map.of(); }
     /** Inclusive start, exclusive end; includes approval withdrawal and score changes. */
     Set<ChangedStudent> changedStudents(Instant startInclusive, Instant endExclusive);
     /** 未完结（待审核/退回）申报记录数，用于通道关闭触发前的完整性校验。 */
