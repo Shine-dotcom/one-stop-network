@@ -50,6 +50,7 @@ public record NewsView(
         boolean editable,
         boolean deletable,
         boolean canWithdraw,
+        boolean canReview,
         Instant createdAt,
         Instant updatedAt
 ) {
@@ -60,10 +61,11 @@ public record NewsView(
             DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
     public static NewsView from(News n) {
-        return of(n, false, false, false);
+        return of(n, false, false, false, false);
     }
 
-    public static NewsView of(News n, boolean editable, boolean deletable, boolean canWithdraw) {
+    public static NewsView of(News n, boolean editable, boolean deletable,
+                              boolean canWithdraw, boolean canReview) {
         Instant publishTime = n.getPublishTime();
         return new NewsView(
                 n.getId(),
@@ -99,6 +101,7 @@ public record NewsView(
                 editable,
                 deletable,
                 canWithdraw,
+                canReview,
                 n.getCreatedAt(),
                 n.getUpdatedAt()
         );

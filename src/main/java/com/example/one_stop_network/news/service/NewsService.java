@@ -59,6 +59,8 @@ import java.util.Set;
  * - 删除原因必填；删除日志独立持久化、只增不改不删，记录删除人账号与姓名快照、
  *   删除时间（服务器本地时间，精确到秒）。
  * - 发布时快照发布人姓名；展示固定携带发布人姓名与发布时间。
+ * - 审核规则：普通审核人只能在当前级别审核他人新闻；超级管理员可审核任意作者的新闻
+ *   （包括自己提交的），且不受当前级别所需角色限制，但仍需按级别逐级流转。
  */
 @Service
 public class NewsService {
@@ -135,15 +137,23 @@ public class NewsService {
                 .map(n -> viewFor(n, user));
     }
 
-    /** 审核人待办：只显示我当前可审核级别下“排队”与“在审”的新闻（多角色时可审多个级别） */
+    /**
+     * 审核人待办：只显示我当前可审核级别下“排队”与“在审”的新闻（多角色时可审多个级别）。
+     * 超级管理员可审核任意级别，因此可看到全部级别的待办（含自己提交的新闻）。
+     */
     @Transactional(readOnly = true)
     public List<NewsView> listPendingForCurrentReviewer() {
         CurrentUser user = currentUserResolver.requireCurrentUser();
-        List<ReviewLevel> levels = Arrays.stream(ReviewLevel.values())
-                .filter(level -> user.hasRole(level.requiredRole()))
-                .toList();
-        if (levels.isEmpty()) {
-            throw BizException.forbidden("您没有审核角色（学生会/班委、普通老师、校领导）");
+        List<ReviewLevel> levels;
+        if (isSuperAdmin(user)) {
+            levels = Arrays.asList(ReviewLevel.values());
+        } else {
+            levels = Arrays.stream(ReviewLevel.values())
+                    .filter(level -> user.hasRole(level.requiredRole()))
+                    .toList();
+            if (levels.isEmpty()) {
+                throw BizException.forbidden("您没有审核角色（学生会/班委、普通老师、校领导）");
+            }
         }
         return newsRepository.findByCurrentReviewLevelInAndStatusInOrderBySubmittedAtAsc(
                         levels, Set.of(NewsStatus.PENDING_REVIEW, NewsStatus.IN_REVIEW))
@@ -359,7 +369,8 @@ public class NewsService {
 
     /**
      * 审核通过/驳回：
-     * - 审核人必须是当前级别对应角色，且不能审核自己提交的新闻；
+     * - 普通审核人必须是当前级别对应角色，且不能审核自己提交的新闻；
+     * - 超级管理员可审核任意作者的新闻（包括自己提交的），并可跨级别角色审核；
      * - 驳回意见必填；
      * - 通过后进入上一级，最高级通过后为“已通过（待发布）”；
      * - 驳回后状态为“被打回”，保留意见，不回落草稿。
@@ -553,7 +564,26 @@ public class NewsService {
             deletable = author || admin;
         }
         boolean canWithdraw = n.getStatus().isInReviewQueue() && (author || admin);
-        return NewsView.of(n, editable, deletable, canWithdraw);
+        return NewsView.of(n, editable, deletable, canWithdraw, canReview(user, n));
+    }
+
+    /**
+     * 当前用户能否对该新闻执行审核动作（认领/通过/驳回）：
+     * - 仅审核队列中的新闻；
+     * - 超级管理员可审核任意作者（含本人），且不受级别角色限制；
+     * - 普通审核人须具备当前级别角色、不能审核自己的新闻，且不能操作已被他人认领的新闻。
+     */
+    private boolean canReview(CurrentUser user, News n) {
+        if (user == null || !n.getStatus().isInReviewQueue() || n.getCurrentReviewLevel() == null) {
+            return false;
+        }
+        if (n.getClaimedAt() != null && !isClaimedBy(user, n)) {
+            return false;
+        }
+        if (isSuperAdmin(user)) {
+            return true;
+        }
+        return !isAuthor(user, n) && user.hasRole(n.getCurrentReviewLevel().requiredRole());
     }
 
     private News findDetail(Long id) {
@@ -608,11 +638,28 @@ public class NewsService {
         return user.name() != null && user.name().equals(n.getAuthorName());
     }
 
-    /** 不能自己审自己 */
+    /** 不能自己审自己；超级管理员例外，可审核自己提交的新闻 */
     private void requireNotSelf(CurrentUser user, News n) {
+        if (isSuperAdmin(user)) {
+            return;
+        }
         if (isAuthor(user, n)) {
             throw BizException.forbidden("不能审核自己提交的新闻");
         }
+    }
+
+    /** 超级管理员可跨级别审核，不受当前级别所需角色限制 */
+    private void requireLevelRole(CurrentUser user, ReviewLevel level) {
+        if (isSuperAdmin(user)) {
+            return;
+        }
+        if (!user.hasRole(level.requiredRole())) {
+            throw BizException.forbidden("当前级别【" + level.getLabel() + "】需要对应角色审核，您无权在此级别操作");
+        }
+    }
+
+    private boolean isSuperAdmin(CurrentUser user) {
+        return user != null && user.hasRole(RoleType.SUPER_ADMIN);
     }
 
     private ReviewLevel requireLevel(News n) {
@@ -620,12 +667,6 @@ public class NewsService {
             throw BizException.badRequest("该新闻没有待处理的审核级别");
         }
         return n.getCurrentReviewLevel();
-    }
-
-    private void requireLevelRole(CurrentUser user, ReviewLevel level) {
-        if (!user.hasRole(level.requiredRole())) {
-            throw BizException.forbidden("当前级别【" + level.getLabel() + "】需要对应角色审核，您无权在此级别操作");
-        }
     }
 
     private boolean isClaimedBy(CurrentUser user, News n) {
