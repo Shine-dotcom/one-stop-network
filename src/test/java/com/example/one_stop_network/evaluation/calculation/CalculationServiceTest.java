@@ -16,6 +16,7 @@ class CalculationServiceTest {
     CalculationHeadRepository heads=mock(CalculationHeadRepository.class);
     CalculationLogRepository logs=mock(CalculationLogRepository.class);
     ScoreRevisionRepository revisions=mock(ScoreRevisionRepository.class);
+    ScoreReadyNotifier scoreReadyNotifier=mock(ScoreReadyNotifier.class);
     PlatformTransactionManager manager=mock(PlatformTransactionManager.class);
     Scope scope=new Scope("2026","A");
     CalculationService service;
@@ -23,7 +24,7 @@ class CalculationServiceTest {
         when(manager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         when(redis.acquire(scope)).thenReturn(lease);
         when(heads.findById(anyString())).thenReturn(Optional.empty());
-        service=new CalculationService(source,redis,scores,heads,logs,revisions,manager);
+        service=new CalculationService(source,redis,scores,heads,logs,revisions,scoreReadyNotifier,manager);
     }
     private ScoreSnapshot snapshot(long id,String number,String total,int rank) {
         ScoreSnapshot s=new ScoreSnapshot();

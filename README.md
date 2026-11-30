@@ -1,6 +1,6 @@
 # one_stop_network
 
-综测后端新增学生档案、申报审核、材料水印、Redis 计算和 SQL 成绩快照框架；接口与范围见 [综测后端框架](docs/综测后端框架.md)。
+综测后端新增学生档案、申报审核、材料水印、Redis 计算和 SQL 成绩快照框架；接口与范围见 [综测后端框架](docs/综测后端框架.md)，管理员/辅导员的操作流程与常见坑见 [综测管理操作手册](docs/综测管理-操作手册.md)。
 
 Spring Boot 4 + Spring AI（DeepSeek）单体服务，依赖 PostgreSQL / Redis / RabbitMQ。
 

@@ -20,11 +20,13 @@ public class CalculationService {
     private final CalculationHeadRepository heads;
     private final CalculationLogRepository logs;
     private final ScoreRevisionRepository revisions;
+    private final ScoreReadyNotifier scoreReadyNotifier;
     private final TransactionTemplate transaction, independent;
     public CalculationService(CalculationSource source, CalculationRedis redis, ScoreSnapshotRepository scores,
                               CalculationHeadRepository heads, CalculationLogRepository logs, ScoreRevisionRepository revisions,
-                              PlatformTransactionManager manager) {
+                              ScoreReadyNotifier scoreReadyNotifier, PlatformTransactionManager manager) {
         this.source=source;this.redis=redis;this.scores=scores;this.heads=heads;this.logs=logs;this.revisions=revisions;
+        this.scoreReadyNotifier=scoreReadyNotifier;
         transaction=new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -104,6 +106,12 @@ public class CalculationService {
         scores.saveAll(result);
         head.generation=generation;heads.saveAndFlush(head);
         logs.save(new CalculationLog("COMPLETED",head.scopeKey,generation,0,"students="+result.size()+" type="+type,false));
+        // 正式计算完成后给班级学生发站内通知，提醒领取成绩单；增量预览只是核对，不通知。
+        if(type!=CalculationTask.Type.INCREMENTAL_PREVIEW) {
+            try { scoreReadyNotifier.notifyScoreReady(scope,result,selected); }
+            catch(RuntimeException ex) { logs.save(new CalculationLog("NOTIFY_FAILED",head.scopeKey,generation,0,
+                    "score-ready notify failed: "+ex.getClass().getSimpleName()+": "+ex.getMessage(),true)); }
+        }
         lease.check();
         if(TransactionSynchronizationManager.isSynchronizationActive())
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){@Override public void beforeCommit(boolean readOnly){lease.check();}});

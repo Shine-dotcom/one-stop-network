@@ -264,6 +264,24 @@ public class EvaluationPeriodService {
         return p;
     }
 
+    /**
+     * 取消归档：归档只是封存，不是删除。取消后恢复为“已关闭”状态，
+     * 该学年班级重新出现在计算任务的可选范围里（成绩重算仍受关闭周期规则约束）。
+     */
+    public EvaluationPeriod unarchive(Long id) {
+        access.requirePeriodAdmin();
+        EvaluationPeriod p = lockedPeriod(id);
+        require(p.isArchived(), "周期未归档，无需取消归档");
+        var beforeSnapshot = AuditSnapshots.period(p);
+        p.setArchived(false);
+        p.setStatus(PeriodStatus.CLOSED);
+        periods.save(p);
+        writeAudit(null, id, "PERIOD_UNARCHIVED", "取消归档，恢复为 CLOSED");
+        writeStructured(AuditOperation.UPDATE_PERIOD, p, beforeSnapshot, "管理员取消周期归档",
+                "取消归档，恢复为 CLOSED", false);
+        return p;
+    }
+
     /* ---------------- 定时任务 ---------------- */
 
     /**

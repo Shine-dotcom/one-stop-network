@@ -35,6 +35,7 @@ public class EvaluationController {
     }
     @DeleteMapping("/periods/{id}/schedule/open") public EvaluationPeriod cancelScheduledOpen(@PathVariable Long id) { return periodService.cancelScheduledOpen(id); }
     @PostMapping("/periods/{id}/archive") public EvaluationPeriod archive(@PathVariable Long id) { return periodService.archive(id); }
+    @PostMapping("/periods/{id}/unarchive") public EvaluationPeriod unarchive(@PathVariable Long id) { return periodService.unarchive(id); }
     @GetMapping("/periods/{id}/audit") public List<EvaluationAudit> periodAudit(@PathVariable Long id) { return periodService.auditTrail(id); }
 
     @GetMapping("/notifications") public List<EvaluationNotification> notifications() { return periodService.myNotifications(); }

@@ -12,4 +12,5 @@ public interface EvaluationNotificationRepository extends JpaRepository<Evaluati
     long countByUserIdAndReadAtIsNull(Long userId);
     Optional<EvaluationNotification> findByIdAndUserId(Long id, Long userId);
     boolean existsByPeriodIdAndUserIdAndKind(Long periodId, Long userId, String kind);
+    Optional<EvaluationNotification> findByPeriodIdAndUserIdAndKind(Long periodId, Long userId, String kind);
 }
