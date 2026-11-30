@@ -105,7 +105,11 @@ public class EvaluationAuditService {
             EvaluationPeriod period = periods.findById(periodId).orElse(null);
             if (period != null) return period.getAcademicYear();
         }
-        return null;
+        // 与具体周期无关的操作（学生档案、水印样式等）按操作发生时的学年归档，
+        // 保证每条日志都有留存期限，而不是只对申报类日志生效。
+        LocalDate today = LocalDate.now(ZONE);
+        int startYear = today.getMonthValue() >= 9 ? today.getYear() : today.getYear() - 1;
+        return startYear + "-" + (startYear + 1);
     }
 
     private Instant retainUntil(String academicYear) {

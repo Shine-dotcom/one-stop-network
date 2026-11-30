@@ -445,11 +445,6 @@ public class EvaluationSubmissionService {
      * 删除申报：默认软删除，内容、材料、流转与审计全部物理保留。
      * 删除原因必填，操作人、时间、前后快照写入独立审计日志。
      */
-    /** 兼容旧入口：未显式提供删除原因时按“删除申报”留痕，仍走软删除。 */
-    public void delete(Long id) {
-        delete(id, "删除申报");
-    }
-
     public void delete(Long id, String reason) {
         var row=requireWritableSubmission(id); var from=row.getStatus();
         String why = text(reason, 1000, "删除原因");
@@ -462,7 +457,8 @@ public class EvaluationSubmissionService {
         submissions.save(row);
         recordTransition(row, from, null, SubmissionTransitionAction.WITHDRAW, null, why,
                 access.reviewer() ? "管理员删除申报，数据软删除保留" : "学生主动撤回申报，数据软删除保留");
-        log(id,row.getStudentId(),row.getPeriodId(),"DELETED","软删除申报：" + why);        var after = AuditSnapshots.submission(row);
+        log(id,row.getStudentId(),row.getPeriodId(),"DELETED","软删除申报：" + why);
+        var after = AuditSnapshots.submission(row);
         auditLog.record(AuditEntry.of(AuditOperation.DELETE_SUBMISSION)
                 .object(AuditObjectType.SUBMISSION, id).submission(id)
                 .student(row.getStudentId()).period(row.getPeriodId())
@@ -692,7 +688,8 @@ public class EvaluationSubmissionService {
 
     static void writable(EvaluationPeriod p,EvaluationStudent s,boolean submissionWindow) {
         require(!p.isArchived(),"归档周期禁止修改");
-        require(!s.isGraduatedFrozen(),"账号已冻结，无法申报");
+        // 冻结只拦截学生侧的新申报/材料写入；审核环节仍须按既有流程处理冻结前的在途申报。
+        if (submissionWindow) require(!s.isGraduatedFrozen(),"账号已冻结，无法申报");
         require(p.getClassName().equals(s.getClassName()),"学生班级与周期不匹配");
         if(submissionWindow) {
             require(p.isAcceptingWrites(Instant.now()),"申报通道未开放或已关闭");
