@@ -1,0 +1,341 @@
+package com.example.one_stop_network.evaluation.grade.service;
+
+import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.evaluation.domain.EvaluationAudit;
+import com.example.one_stop_network.evaluation.domain.EvaluationStudent;
+import com.example.one_stop_network.evaluation.grade.domain.EvaluationCourseGrade;
+import com.example.one_stop_network.evaluation.grade.domain.EvaluationGradeImport;
+import com.example.one_stop_network.evaluation.grade.domain.EvaluationStudentGrade;
+import com.example.one_stop_network.evaluation.grade.domain.GradeImportStatus;
+import com.example.one_stop_network.evaluation.grade.repository.EvaluationCourseGradeRepository;
+import com.example.one_stop_network.evaluation.grade.repository.EvaluationGradeImportRepository;
+import com.example.one_stop_network.evaluation.grade.repository.EvaluationStudentGradeRepository;
+import com.example.one_stop_network.evaluation.repository.EvaluationAuditRepository;
+import com.example.one_stop_network.evaluation.repository.EvaluationStudentRepository;
+import com.example.one_stop_network.evaluation.security.EvaluationAccess;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.InputStream;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * 成绩导入与绩点计算服务。
+ *
+ * <p>定位在“创建申报周期之前”：辅导员先导入班级成绩 Excel，系统按学分加权
+ * 计算加权平均分、平均绩点与政策智育折算分；解析结果先进入 PARSED，
+ * 管理员确认后才作为该学年班级的基础数据。确认动作本身不自动创建周期，
+ * 由前端引导进入“申报周期”页继续。</p>
+ */
+@Service
+public class GradeImportService {
+    private static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
+    private static final String DEFAULT_TERM = "全学年";
+    private static final int MAX_ERROR_SUMMARY = 4000;
+
+    public record ImportView(Long id, String academicYear, String className, String term, String originalFilename,
+                             GradeImportStatus status, int totalRows, int validRows, int errorRows,
+                             int unknownStudents, String errorSummary, Long uploadedBy,
+                             Instant createdAt, Instant confirmedAt) {
+        static ImportView from(EvaluationGradeImport item) {
+            return new ImportView(item.getId(), item.getAcademicYear(), item.getClassName(), item.getTerm(),
+                    item.getOriginalFilename(), item.getStatus(), item.getTotalRows(), item.getValidRows(),
+                    item.getErrorRows(), item.getUnknownStudents(), item.getErrorSummary(), item.getUploadedBy(),
+                    item.getCreatedAt(), item.getConfirmedAt());
+        }
+    }
+
+    public record StudentGradeView(Long matchedStudentId, String studentNumber, String studentName,
+                                   int courseCount, BigDecimal totalCredits, BigDecimal weightedAverage,
+                                   BigDecimal weightedGpa, BigDecimal academicScore) {
+        static StudentGradeView from(EvaluationStudentGrade item) {
+            return new StudentGradeView(item.getMatchedStudentId(), item.getStudentNumber(), item.getStudentName(),
+                    item.getCourseCount(), item.getTotalCredits(), item.getWeightedAverage(),
+                    item.getWeightedGpa(), item.getAcademicScore());
+        }
+    }
+
+    public record CourseGradeView(int rowNumber, String studentNumber, String studentName, String courseCode,
+                                  String courseName, BigDecimal credit, String rawScore, BigDecimal score,
+                                  String note, boolean included, String error) {
+        static CourseGradeView from(EvaluationCourseGrade item) {
+            return new CourseGradeView(item.getRowNumber(), item.getStudentNumber(), item.getStudentName(),
+                    item.getCourseCode(), item.getCourseName(), item.getCredit(), item.getRawScore(),
+                    item.getScore(), item.getNote(), item.isIncluded(), item.getError());
+        }
+    }
+
+    public record Detail(ImportView importView, List<StudentGradeView> students, List<CourseGradeView> errors) {}
+    public record Precheck(boolean hasConfirmedImport, Long latestImportId, String status, int studentCount,
+                           BigDecimal averageGpa) {}
+
+    private final EvaluationGradeImportRepository imports;
+    private final EvaluationCourseGradeRepository courseGrades;
+    private final EvaluationStudentGradeRepository studentGrades;
+    private final EvaluationStudentRepository students;
+    private final EvaluationAuditRepository audits;
+    private final EvaluationAccess access;
+    private final GradeSheetParser parser = new GradeSheetParser();
+
+    public GradeImportService(EvaluationGradeImportRepository imports, EvaluationCourseGradeRepository courseGrades,
+                              EvaluationStudentGradeRepository studentGrades, EvaluationStudentRepository students,
+                              EvaluationAuditRepository audits, EvaluationAccess access) {
+        this.imports = imports; this.courseGrades = courseGrades; this.studentGrades = studentGrades;
+        this.students = students; this.audits = audits; this.access = access;
+    }
+
+    @Transactional
+    public Detail upload(String academicYear, String className, String term, MultipartFile file) {
+        access.requirePeriodAdmin();
+        String year = text(academicYear, 32, "学年");
+        String clazz = text(className, 128, "班级");
+        String normalizedTerm = term(term);
+        require(!students.findByClassName(clazz).isEmpty(), "该班级暂无学生档案，请先维护学生档案");
+        if (file == null || file.isEmpty() || file.getSize() > MAX_FILE_BYTES)
+            throw BizException.badRequest("成绩文件大小应在 1 字节至 10MB 之间");
+        String filename = safeFilename(file.getOriginalFilename());
+        if (!filename.toLowerCase(Locale.ROOT).endsWith(".xlsx"))
+            throw BizException.badRequest("仅支持 .xlsx 成绩文件，请先另存为 Excel 工作簿");
+
+        GradeSheetParser.ParsedSheet sheet;
+        try (InputStream input = file.getInputStream()) {
+            sheet = parser.parse(input);
+        } catch (BizException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw BizException.badRequest("读取成绩文件失败：" + ex.getMessage());
+        }
+        if (sheet.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
+            throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩列");
+
+        EvaluationGradeImport batch = new EvaluationGradeImport();
+        batch.setAcademicYear(year);
+        batch.setClassName(clazz);
+        batch.setTerm(normalizedTerm);
+        batch.setOriginalFilename(filename);
+        batch.setStatus(GradeImportStatus.PARSED);
+        batch.setTotalRows(sheet.totalRows());
+        int valid = (int) sheet.rows().stream().filter(GradeSheetParser.ParsedRow::included).count();
+        batch.setValidRows(valid);
+        batch.setErrorRows(sheet.totalRows() - valid);
+        batch.setUploadedBy(access.current().id());
+        batch.setCreatedAt(Instant.now());
+        batch.setErrorSummary(errorSummary(sheet.rows()));
+        batch = imports.save(batch);
+
+        List<EvaluationCourseGrade> courses = new ArrayList<>();
+        for (GradeSheetParser.ParsedRow row : sheet.rows()) {
+            EvaluationCourseGrade course = new EvaluationCourseGrade();
+            course.setImportId(batch.getId());
+            course.setRowNumber(row.rowNumber());
+            course.setStudentNumber(row.studentNumber());
+            course.setStudentName(row.studentName());
+            course.setCourseCode(row.courseCode());
+            course.setCourseName(row.courseName());
+            course.setCredit(row.credit());
+            course.setScore(row.score());
+            course.setRawScore(row.rawScore());
+            course.setGradePoint(row.gradePoint());
+            course.setNote(row.note());
+            course.setIncluded(row.included());
+            course.setError(row.error());
+            courses.add(course);
+        }
+        courseGrades.saveAll(courses);
+
+        Map<String, Aggregate> aggregates = aggregate(sheet.rows(), clazz);
+        List<EvaluationStudentGrade> summaries = new ArrayList<>();
+        for (Aggregate aggregate : aggregates.values()) summaries.add(aggregate.toEntity(batch.getId(), clazz));
+        studentGrades.saveAll(summaries);
+        batch.setUnknownStudents((int) summaries.stream().filter(item -> item.getMatchedStudentId() == null).count());
+        imports.save(batch);
+
+        audit("GRADE_IMPORTED", "importId=" + batch.getId() + " file=" + filename + " rows=" + batch.getTotalRows()
+                + " valid=" + batch.getValidRows() + " errors=" + batch.getErrorRows());
+        return detail(batch.getId());
+    }
+
+    @Transactional
+    public Detail confirm(Long id) {
+        access.requirePeriodAdmin();
+        EvaluationGradeImport batch = imports.findById(id).orElseThrow(() -> BizException.notFound("成绩导入批次"));
+        if (batch.getStatus() == GradeImportStatus.FAILED)
+            throw BizException.badRequest("解析失败的批次不能确认，请重新上传");
+        if (batch.getStatus() != GradeImportStatus.CONFIRMED) {
+            batch.setStatus(GradeImportStatus.CONFIRMED);
+            batch.setConfirmedAt(Instant.now());
+            imports.save(batch);
+            audit("GRADE_CONFIRMED", "importId=" + id + " scope=" + batch.getAcademicYear() + " · "
+                    + batch.getClassName() + " · " + batch.getTerm());
+        }
+        return detail(id);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ImportView> list(String academicYear, String className) {
+        access.requirePeriodAdmin();
+        List<EvaluationGradeImport> rows;
+        if (academicYear != null && !academicYear.isBlank() && className != null && !className.isBlank())
+            rows = imports.findByAcademicYearAndClassNameOrderByCreatedAtDescIdDesc(academicYear.trim(), className.trim());
+        else rows = imports.findTop100ByOrderByCreatedAtDescIdDesc();
+        return rows.stream().map(ImportView::from).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Detail detail(Long id) {
+        access.requirePeriodAdmin();
+        EvaluationGradeImport batch = imports.findById(id).orElseThrow(() -> BizException.notFound("成绩导入批次"));
+        List<CourseGradeView> errors = courseGrades.findByImportIdOrderByRowNumberAsc(id).stream()
+                .filter(item -> !item.isIncluded())
+                .map(CourseGradeView::from)
+                .toList();
+        List<StudentGradeView> summaries = studentGrades.findByImportIdOrderByStudentNumberAsc(id).stream()
+                .map(StudentGradeView::from)
+                .toList();
+        return new Detail(ImportView.from(batch), summaries, errors);
+    }
+
+    @Transactional
+    public void delete(Long id) {
+        access.requirePeriodAdmin();
+        EvaluationGradeImport batch = imports.findById(id).orElseThrow(() -> BizException.notFound("成绩导入批次"));
+        if (batch.getStatus() == GradeImportStatus.CONFIRMED)
+            throw BizException.badRequest("已确认的成绩批次不可删除，请重新导入新版本");
+        courseGrades.deleteByImportId(id);
+        studentGrades.deleteByImportId(id);
+        imports.delete(batch);
+        audit("GRADE_DELETED", "importId=" + id + " file=" + batch.getOriginalFilename());
+    }
+
+    @Transactional(readOnly = true)
+    public Precheck precheck(String academicYear, String className, String term) {
+        access.requirePeriodAdmin();
+        String year = text(academicYear, 32, "学年");
+        String clazz = text(className, 128, "班级");
+        String normalizedTerm = term(term);
+        var latest = imports.findFirstByAcademicYearAndClassNameAndTermAndStatusOrderByCreatedAtDescIdDesc(
+                year, clazz, normalizedTerm, GradeImportStatus.CONFIRMED);
+        if (latest.isEmpty()) return new Precheck(false, null, "NONE", 0, null);
+        List<EvaluationStudentGrade> summaries = studentGrades.findByImportIdOrderByStudentNumberAsc(latest.get().getId());
+        BigDecimal average = summaries.isEmpty() ? null : summaries.stream()
+                .map(EvaluationStudentGrade::getWeightedGpa)
+                .filter(java.util.Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .divide(BigDecimal.valueOf(summaries.size()), 4, RoundingMode.HALF_UP);
+        return new Precheck(true, latest.get().getId(), latest.get().getStatus().name(), summaries.size(), average);
+    }
+
+    private Map<String, Aggregate> aggregate(List<GradeSheetParser.ParsedRow> rows, String className) {
+        Map<String, Aggregate> aggregates = new LinkedHashMap<>();
+        for (GradeSheetParser.ParsedRow row : rows) {
+            if (!row.included()) continue;
+            Aggregate aggregate = aggregates.computeIfAbsent(row.studentNumber(),
+                    number -> new Aggregate(number, row.studentName(), matchedStudentId(number, className)));
+            aggregate.courseCount++;
+            aggregate.credits = aggregate.credits.add(row.credit());
+            aggregate.scoreSum = aggregate.scoreSum.add(row.score().multiply(row.credit()));
+            aggregate.pointSum = aggregate.pointSum.add(row.gradePoint().multiply(row.credit()));
+        }
+        return aggregates;
+    }
+
+    private Long matchedStudentId(String studentNumber, String className) {
+        return students.findByStudentNumber(studentNumber)
+                .filter(student -> className.equals(student.getClassName()))
+                .map(EvaluationStudent::getId)
+                .orElse(null);
+    }
+
+    private static String errorSummary(List<GradeSheetParser.ParsedRow> rows) {
+        StringBuilder builder = new StringBuilder();
+        int count = 0;
+        long totalErrors = rows.stream().filter(row -> !row.included()).count();
+        for (var row : rows) {
+            if (row.included()) continue;
+            if (count >= 20) break;
+            String line = "第" + row.rowNumber() + "行 " + row.studentNumber() + " " + row.courseName() + "：" + row.error();
+            if (builder.length() + line.length() + 1 > MAX_ERROR_SUMMARY) break;
+            if (builder.length() > 0) builder.append('\n');
+            builder.append(line);
+            count++;
+        }
+        if (totalErrors > count) {
+            if (builder.length() > 0) builder.append('\n');
+            builder.append("……共 ").append(totalErrors).append(" 条错误，仅显示前 ").append(count).append(" 条");
+        }
+        return builder.toString();
+    }
+
+    private void audit(String action, String detail) {
+        EvaluationAudit audit = new EvaluationAudit();
+        var user = access.current();
+        audit.setActorUserId(user.id());
+        audit.setActorAccount(user.account());
+        audit.setActorName(user.name());
+        audit.setAction(action);
+        audit.setDetail(detail.length() > 4000 ? detail.substring(0, 4000) : detail);
+        audit.setCreatedAt(Instant.now());
+        audits.save(audit);
+    }
+
+    private static String text(String value, int max, String name) {
+        if (value == null || value.isBlank()) throw BizException.badRequest(name + "不能为空");
+        String trimmed = value.trim();
+        if (trimmed.length() > max) throw BizException.badRequest(name + "超出长度限制");
+        return trimmed;
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw BizException.badRequest(message);
+    }
+
+    private static String term(String value) {
+        if (value == null || value.isBlank()) return DEFAULT_TERM;
+        String trimmed = value.trim();
+        if (trimmed.length() > 16) throw BizException.badRequest("学期超出长度限制");
+        return trimmed;
+    }
+
+    private static String safeFilename(String original) {
+        String name = original == null ? "" : original.replace('\\', '/');
+        name = name.substring(name.lastIndexOf('/') + 1).trim();
+        return name.isEmpty() ? "grades.xlsx" : (name.length() > 255 ? name.substring(name.length() - 255) : name);
+    }
+
+    private static final class Aggregate {
+        private final String studentNumber;
+        private final String studentName;
+        private final Long matchedStudentId;
+        private int courseCount;
+        private BigDecimal credits = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        private BigDecimal scoreSum = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        private BigDecimal pointSum = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+
+        private Aggregate(String studentNumber, String studentName, Long matchedStudentId) {
+            this.studentNumber = studentNumber; this.studentName = studentName; this.matchedStudentId = matchedStudentId;
+        }
+
+        private EvaluationStudentGrade toEntity(Long importId, String className) {
+            EvaluationStudentGrade grade = new EvaluationStudentGrade();
+            grade.setImportId(importId);
+            grade.setMatchedStudentId(matchedStudentId);
+            grade.setStudentNumber(studentNumber);
+            grade.setStudentName(studentName);
+            grade.setClassName(className);
+            grade.setCourseCount(courseCount);
+            grade.setTotalCredits(credits);
+            grade.setWeightedAverage(GpaCalculator.weightedAverage(scoreSum, credits));
+            grade.setWeightedGpa(GpaCalculator.weightedGpa(pointSum, credits));
+            grade.setAcademicScore(GpaCalculator.academicScore(grade.getWeightedAverage()));
+            return grade;
+        }
+    }
+}
