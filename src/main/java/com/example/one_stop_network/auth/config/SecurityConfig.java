@@ -56,6 +56,7 @@ public class SecurityConfig {
                                 "/api/columns",
                                 "/api/news",
                                 "/api/news/{id:[0-9]+}",
+                                "/api/news/files/**",
                                 "/api/search",
                                 "/api/search/options").permitAll()
                         .anyRequest().authenticated())

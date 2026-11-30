@@ -18,6 +18,7 @@ import com.example.one_stop_network.news.enums.ReviewAction;
 import com.example.one_stop_network.news.enums.ReviewLevel;
 import com.example.one_stop_network.news.enums.RoleType;
 import com.example.one_stop_network.news.enums.TransitionAction;
+import com.example.one_stop_network.news.file.NewsFileService;
 import com.example.one_stop_network.news.repository.NewsColumnRepository;
 import com.example.one_stop_network.news.repository.NewsDeleteLogRepository;
 import com.example.one_stop_network.news.repository.NewsRepository;
@@ -73,6 +74,7 @@ public class NewsService {
     private final NewsDeleteLogRepository deleteLogRepository;
     private final NewsTransitionLogRepository transitionLogRepository;
     private final CurrentUserResolver currentUserResolver;
+    private final NewsFileService newsFileService;
 
     private final long reviewTimeoutDays;
     private final double similarityThreshold;
@@ -83,6 +85,7 @@ public class NewsService {
                        NewsDeleteLogRepository deleteLogRepository,
                        NewsTransitionLogRepository transitionLogRepository,
                        CurrentUserResolver currentUserResolver,
+                       NewsFileService newsFileService,
                        @Value("${app.news.review-timeout-days:4}") long reviewTimeoutDays,
                        @Value("${app.news.similarity-threshold:0.9}") double similarityThreshold) {
         this.newsRepository = newsRepository;
@@ -91,6 +94,7 @@ public class NewsService {
         this.deleteLogRepository = deleteLogRepository;
         this.transitionLogRepository = transitionLogRepository;
         this.currentUserResolver = currentUserResolver;
+        this.newsFileService = newsFileService;
         this.reviewTimeoutDays = reviewTimeoutDays;
         this.similarityThreshold = similarityThreshold;
     }
@@ -238,6 +242,7 @@ public class NewsService {
         n.setAuthorId(user.id());
         n.setAuthorName(user.name());
         News saved = newsRepository.save(n);
+        newsFileService.bindFiles(saved.getId(), req.fileIds(), saved.getContent(), saved.getCoverImageUrl());
 
         logTransition(saved, TransitionAction.CREATE, null, NewsStatus.DRAFT, user, null);
         return viewFor(saved, user);
@@ -286,6 +291,7 @@ public class NewsService {
             n.setColumn(requireColumn(req.columnId()));
         }
         News saved = newsRepository.save(n);
+        newsFileService.bindFiles(saved.getId(), req.fileIds(), saved.getContent(), saved.getCoverImageUrl());
         logTransition(saved, TransitionAction.EDIT, from, from, user, null,
                 beforeTitle, beforeContent);
         return viewFor(saved, user);
@@ -495,6 +501,7 @@ public class NewsService {
         logTransition(n, TransitionAction.DELETE, n.getStatus(), null, user, reason.trim());
         // 审核明细有外键约束，先清理；流转日志与删除日志独立保留
         reviewRecordRepository.deleteByNewsId(n.getId());
+        newsFileService.deleteByNewsId(n.getId());
         newsRepository.delete(n);
     }
 
@@ -564,7 +571,8 @@ public class NewsService {
             deletable = author || admin;
         }
         boolean canWithdraw = n.getStatus().isInReviewQueue() && (author || admin);
-        return NewsView.of(n, editable, deletable, canWithdraw, canReview(user, n));
+        return NewsView.of(n, editable, deletable, canWithdraw, canReview(user, n),
+                newsFileService.listByNewsId(n.getId()));
     }
 
     /**

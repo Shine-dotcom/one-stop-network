@@ -3,10 +3,12 @@ package com.example.one_stop_network.news.dto;
 import com.example.one_stop_network.news.entity.News;
 import com.example.one_stop_network.news.enums.NewsStatus;
 import com.example.one_stop_network.news.enums.ReviewLevel;
+import com.example.one_stop_network.news.file.NewsFileView;
 
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 
 /**
  * 新闻视图。
@@ -52,7 +54,8 @@ public record NewsView(
         boolean canWithdraw,
         boolean canReview,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        List<NewsFileView> attachments
 ) {
 
     private static final DateTimeFormatter FULL =
@@ -61,11 +64,17 @@ public record NewsView(
             DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
     public static NewsView from(News n) {
-        return of(n, false, false, false, false);
+        return of(n, false, false, false, false, List.of());
     }
 
     public static NewsView of(News n, boolean editable, boolean deletable,
                               boolean canWithdraw, boolean canReview) {
+        return of(n, editable, deletable, canWithdraw, canReview, List.of());
+    }
+
+    public static NewsView of(News n, boolean editable, boolean deletable,
+                              boolean canWithdraw, boolean canReview,
+                              List<NewsFileView> attachments) {
         Instant publishTime = n.getPublishTime();
         return new NewsView(
                 n.getId(),
@@ -103,7 +112,8 @@ public record NewsView(
                 canWithdraw,
                 canReview,
                 n.getCreatedAt(),
-                n.getUpdatedAt()
+                n.getUpdatedAt(),
+                attachments == null ? List.of() : attachments
         );
     }
 }

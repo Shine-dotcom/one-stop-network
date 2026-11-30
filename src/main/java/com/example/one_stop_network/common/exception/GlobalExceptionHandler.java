@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.Map;
 
@@ -20,6 +21,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleBiz(BizException ex) {
         return ResponseEntity.status(ex.getCode())
                 .body(Map.of("code", ex.getCode(), "message", ex.getMessage()));
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleUploadTooLarge(MaxUploadSizeExceededException ex) {
+        return ResponseEntity.status(400)
+                .body(Map.of("code", 400, "message", "文件过大，单个文件不能超过 15MB"));
     }
 
     @ExceptionHandler(Exception.class)
