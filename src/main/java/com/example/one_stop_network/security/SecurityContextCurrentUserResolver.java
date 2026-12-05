@@ -29,7 +29,10 @@ public class SecurityContextCurrentUserResolver implements CurrentUserResolver {
     @Override
     public CurrentUser requireCurrentUser() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || !auth.isAuthenticated()) {
+        // 匿名访问在 Spring Security 里也是 isAuthenticated()=true，必须单独排除，
+        // 否则“未登录”会被后续的归属校验当成「已登录但没权限」，错误码从 401 变 403。
+        if (auth == null || !auth.isAuthenticated()
+                || auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken) {
             throw BizException.unauthorized("未登录");
         }
         Set<String> authorities = auth.getAuthorities().stream()
@@ -37,6 +40,9 @@ public class SecurityContextCurrentUserResolver implements CurrentUserResolver {
                 .collect(Collectors.toSet());
 
         String account = auth.getName();
+        if (account == null || "anonymousUser".equals(account)) {
+            throw BizException.unauthorized("未登录");
+        }
         User user = userRepository.findByUsername(account).orElse(null);
         if (user != null) {
             return new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), authorities);
