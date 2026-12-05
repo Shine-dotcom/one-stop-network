@@ -1,6 +1,7 @@
 package com.example.one_stop_network.news.service;
 
 import com.example.one_stop_network.common.exception.BizException;
+import com.example.one_stop_network.common.text.HtmlSanitizer;
 import com.example.one_stop_network.news.dto.DeleteLogView;
 import com.example.one_stop_network.news.dto.NewsCreateRequest;
 import com.example.one_stop_network.news.dto.NewsReviewRequest;
@@ -200,18 +201,36 @@ public class NewsService {
         return newsRepository.findAll(spec, pageable).map(n -> viewFor(n, admin));
     }
 
-    /** 一条新闻的逐级审核轨迹 */
+    /** 一条新闻的逐级审核轨迹：仅作者、审核类角色或管理员可看 */
     @Transactional(readOnly = true)
     public List<ReviewRecordView> listReviewRecords(Long newsId) {
+        requireNewsTrailViewer(newsId);
         return reviewRecordRepository.findByNewsIdOrderByCreatedAtAsc(newsId)
                 .stream().map(ReviewRecordView::from).toList();
     }
 
-    /** 单条新闻流转审计 */
+    /** 单条新闻流转审计：同上 */
     @Transactional(readOnly = true)
     public List<TransitionLogView> listHistory(Long newsId) {
+        requireNewsTrailViewer(newsId);
         return transitionLogRepository.findByNewsIdOrderByCreatedAtAsc(newsId)
                 .stream().map(TransitionLogView::from).toList();
+    }
+
+    /**
+     * 审核轨迹/流转日志的可见范围：作者本人、管理员/超管、具备审核职责的角色（老师、校领导）。
+     * 之前这里完全没有校验，任何登录学生都能读任意草稿的驳回理由与审核人姓名。
+     */
+    private void requireNewsTrailViewer(Long newsId) {
+        CurrentUser user = currentUserResolver.requireCurrentUser();
+        if (user.hasRole(RoleType.ADMIN) || user.hasRole(RoleType.SUPER_ADMIN)
+                || user.hasRole(RoleType.TEACHER) || user.hasRole(RoleType.SCHOOL_LEADER)) {
+            return;
+        }
+        News news = newsRepository.findById(newsId).orElseThrow(() -> BizException.notFound("新闻"));
+        if (!isAuthor(user, news)) {
+            throw BizException.forbidden("仅作者或审核人员可查看该新闻的审核轨迹");
+        }
     }
 
     /** 删除日志（管理员可查；日志只读） */
@@ -234,7 +253,8 @@ public class NewsService {
         News n = new News();
         n.setTitle(requireText(req.title(), "标题"));
         n.setSummary(req.summary());
-        n.setContent(req.content());
+        // 正文是唯一用 v-html 渲染的字段，必须在这里做白名单清洗（见 HtmlSanitizer）
+        n.setContent(HtmlSanitizer.sanitize(req.content()));
         n.setCoverImageUrl(req.coverImageUrl());
         n.setImageUrls(req.imageUrls());
         n.setColumn(column);
@@ -279,7 +299,8 @@ public class NewsService {
             n.setSummary(req.summary());
         }
         if (req.content() != null) {
-            n.setContent(req.content());
+            // 与新建同一条清洗规则，避免“新建时干净、编辑时注入”
+            n.setContent(HtmlSanitizer.sanitize(req.content()));
         }
         if (req.coverImageUrl() != null) {
             n.setCoverImageUrl(req.coverImageUrl());

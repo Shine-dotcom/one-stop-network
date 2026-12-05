@@ -39,11 +39,11 @@ public class NewsFileController {
         return fileService.upload(file, kind);
     }
 
-    /** 读取文件：图片内联展示；附件默认下载（?download=1 同样触发下载） */
+    /** 读取文件：图片内联展示；附件默认下载（?download=1 同样触发下载）。未发布新闻的文件需要登录且有权限。 */
     @GetMapping("/{id}")
     public ResponseEntity<byte[]> read(@PathVariable Long id,
                                        @RequestParam(defaultValue = "false") boolean download) {
-        NewsFile file = fileService.require(id);
+        NewsFile file = fileService.requireReadable(id);
         boolean asAttachment = download || file.getKind() == NewsFileKind.ATTACHMENT;
         ContentDisposition disposition = asAttachment
                 ? ContentDisposition.attachment().filename(file.getOriginalName(), StandardCharsets.UTF_8).build()
@@ -60,7 +60,7 @@ public class NewsFileController {
     /** 某条新闻的附件列表 */
     @GetMapping("/by-news/{newsId}")
     public List<NewsFileView> listByNews(@PathVariable Long newsId) {
-        return fileService.listByNewsId(newsId);
+        return fileService.listVisibleByNewsId(newsId);
     }
 
     private MediaType parseContentType(String value) {

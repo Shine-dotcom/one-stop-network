@@ -35,9 +35,10 @@ public class NewsColumnService {
                 .stream().map(NewsColumnView::from).toList();
     }
 
-    /** 管理端栏目列表（含停用） */
+    /** 管理端栏目列表（含停用）：仅管理员，避免登录用户看到隐藏栏目 */
     @Transactional(readOnly = true)
     public List<NewsColumnView> listAll() {
+        requireAdmin();
         return columnRepository.findAll().stream().map(NewsColumnView::from).toList();
     }
 
