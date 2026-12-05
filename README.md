@@ -42,8 +42,30 @@ CREATE ROLE one_stop LOGIN PASSWORD 'one_stop_dev_2026';
 CREATE DATABASE one_stop_network OWNER one_stop ENCODING 'UTF8';
 ```
 
-应用启动时 Hibernate 按 `spring.jpa.hibernate.ddl-auto=update` 自动建表；
-新增实体后重启即可同步表结构。
+应用启动时由 **Flyway** 执行 `src/main/resources/db/migration/` 下的迁移脚本建表；
+本地 `.env` 里 `JPA_DDL_AUTO=update` 方便开发，生产必须 `validate`（部署脚本已设好）。
+**新增实体/字段请写 `V2__xxx.sql`，不要只依赖 `update`**，否则下次切到 `validate` 会启动失败。
+
+## 安全基线（改认证/部署相关代码前先读）
+
+| 机制 | 实现位置 | 行为 |
+| --- | --- | --- |
+| 登录失败锁定 | `auth/service/LoginAttemptService` | 账号 5 次 / IP 30 次，15 分钟窗口，计数在 Redis；Redis 故障时 fail-open 并告警 |
+| 等时校验 | `AuthService.login` | 账号不存在也跑一次 BCrypt，抹平响应时间差，防账号枚举 |
+| 会话固定防护 | `AuthService.login` | 登录成功后 `changeSessionId()` 轮换会话 |
+| CSRF | `RequestOriginValidationFilter` | /api/** 写请求校验 Origin/Referer 同源；无 Origin 的原生客户端放行 |
+| Cookie | `application.properties` | `SameSite=Strict`、`HttpOnly`；生产 `Secure` |
+| 口令强度 | `auth/security/PasswordPolicy` | 8~32 位、字母+数字、不含账号、弱口令表拦截 |
+| 演示账号 | `auth/config/DataSeeder` | 默认开启（本地用），生产必须 `APP_DEMO_SEED_ENABLED=false`；超管首登强制改密 |
+| 附件可见性 | `NewsFileService.requireReadable` | 仅已发布新闻的文件可匿名下载；草稿/未绑定文件需上传者或审核角色 |
+| 审核轨迹可见性 | `NewsService.requireNewsTrailViewer` | 仅作者、审核类角色、管理员可看审核意见与流转日志 |
+| 自审隔离 | `EvaluationSubmissionService.requireNotSelfReview` | 审核人不能审核本人申报；教师代录会在审计里写明操作人 |
+| 工作流 | `WorkflowController` | 仅管理员可创建/推进，发起人与操作人取自登录态 |
+| 富文本 XSS | `common/text/HtmlSanitizer` + `NewsService` | 新闻正文写入时按白名单清洗（标签/属性/URL 协议），前端 `v-html` 只渲染清洗后的内容 |
+| 上传类型 | `NewsFileService.upload` | Content-Type 由扩展名决定，并校验文件头；HTML/SVG 冒充图片直接拒绝 |
+
+> 授权约定：本项目没有用 `@PreAuthorize`，角色校验写在 Service 里（`NewsService`、`EvaluationAccess` 等）。
+> 新增管理端接口时必须自己在 Service 里加校验，不能只靠前端隐藏入口。
 
 ## 启动
 
