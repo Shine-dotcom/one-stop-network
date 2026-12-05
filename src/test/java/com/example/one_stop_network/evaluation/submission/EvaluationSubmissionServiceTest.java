@@ -99,7 +99,7 @@ class EvaluationSubmissionServiceTest {
         var students=mock(EvaluationStudentRepository.class);var periods=mock(EvaluationPeriodRepository.class);
         var submissions=mock(EvaluationSubmissionRepository.class);var audits=mock(EvaluationAuditRepository.class);
         var transitions=mock(EvaluationSubmissionTransitionRepository.class);
-        var access=new EvaluationAccess(()->new CurrentUser(7L,"t","t",Set.of("ROLE_TEACHER")));
+        var access=new EvaluationAccess(()->new CurrentUser(9L,"t","t",Set.of("ROLE_TEACHER")));
         var events=mock(ApplicationEventPublisher.class);
         var service=newService(students,periods,submissions,audits,transitions,access,events);
         var row=pendingRow(9L);var retained=pendingRow(8L);retained.setStatus(ReviewStatus.APPROVED);
@@ -125,7 +125,7 @@ class EvaluationSubmissionServiceTest {
         var students=mock(EvaluationStudentRepository.class);var periods=mock(EvaluationPeriodRepository.class);
         var submissions=mock(EvaluationSubmissionRepository.class);var audits=mock(EvaluationAuditRepository.class);
         var transitions=mock(EvaluationSubmissionTransitionRepository.class);
-        var access=new EvaluationAccess(()->new CurrentUser(7L,"t","t",Set.of("ROLE_TEACHER")));
+        var access=new EvaluationAccess(()->new CurrentUser(9L,"t","t",Set.of("ROLE_TEACHER")));
         var service=newService(students,periods,submissions,audits,transitions,access,mock(ApplicationEventPublisher.class));
         var row=pendingRow(9L);
         when(students.findById(1L)).thenReturn(Optional.of(student()));
@@ -145,7 +145,7 @@ class EvaluationSubmissionServiceTest {
         var students=mock(EvaluationStudentRepository.class);var periods=mock(EvaluationPeriodRepository.class);
         var submissions=mock(EvaluationSubmissionRepository.class);var audits=mock(EvaluationAuditRepository.class);
         var transitions=mock(EvaluationSubmissionTransitionRepository.class);
-        var access=new EvaluationAccess(()->new CurrentUser(7L,"a","a",Set.of("ROLE_ADMIN")));
+        var access=new EvaluationAccess(()->new CurrentUser(9L,"a","a",Set.of("ROLE_ADMIN")));
         var service=newService(students,periods,submissions,audits,transitions,access,mock(ApplicationEventPublisher.class));
         var row=pendingRow(9L);row.setStatus(ReviewStatus.APPROVED);row.setApprovedScore(BigDecimal.ONE);
         when(students.findById(1L)).thenReturn(Optional.of(student()));
@@ -163,7 +163,7 @@ class EvaluationSubmissionServiceTest {
     @Test void duplicateReviewWithoutBasisOrForeignRetainedRecordIsRejected() {
         var students=mock(EvaluationStudentRepository.class);var periods=mock(EvaluationPeriodRepository.class);
         var submissions=mock(EvaluationSubmissionRepository.class);var audits=mock(EvaluationAuditRepository.class);
-        var access=new EvaluationAccess(()->new CurrentUser(7L,"t","t",Set.of("ROLE_TEACHER")));
+        var access=new EvaluationAccess(()->new CurrentUser(9L,"t","t",Set.of("ROLE_TEACHER")));
         var service=newService(students,periods,submissions,audits,mock(EvaluationSubmissionTransitionRepository.class),access,mock(ApplicationEventPublisher.class));
         var row=pendingRow(9L);var foreign=pendingRow(8L);foreign.setStudentId(2L);
         when(students.findById(1L)).thenReturn(Optional.of(student()));

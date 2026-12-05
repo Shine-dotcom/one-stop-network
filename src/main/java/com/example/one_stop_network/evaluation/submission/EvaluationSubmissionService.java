@@ -173,6 +173,8 @@ public class EvaluationSubmissionService {
         var s=student(in.studentId());
         // 服务端二次校验账号状态：即使绕过前端直接调用提交接口，冻结账号也不会写入申报记录。
         if (s.isGraduatedFrozen()) throw BizException.forbidden("账号已冻结，无法申报");
+        // 审核教师可以代录（线下材料补录），但审计里必须留下真实操作人，不能再统一写成“学生提交”
+        boolean owner = access.current().id() != null && access.current().id().equals(s.getUserId());
         if(id==null || !access.reviewer()) access.requireOwnerOrAdmin(s.getUserId());
         var p=lockedPeriod(in.periodId()); writable(p,s,true);
         EvaluationSubmission row;
@@ -193,14 +195,18 @@ public class EvaluationSubmissionService {
                 .student(row.getStudentId()).period(row.getPeriodId())
                 .before(AuditSnapshots.json(before)).after(AuditSnapshots.json(after))
                 .changes(AuditSnapshots.diff(before, after))
-                .reason(id == null ? "学生提交申报"
-                        : defaultReason(in.changeReason(), "修改申报内容并重新提交，审核重置为待审核"))
+                .reason(id == null
+                        ? (owner ? "学生提交申报" : "教师代录申报（操作人：" + actorName() + "）")
+                        : defaultReason(in.changeReason(), owner
+                                ? "修改申报内容并重新提交，审核重置为待审核"
+                                : "教师代改申报并重新提交，审核重置为待审核（操作人：" + actorName() + "）"))
                 .remark(id == null ? null : "原状态=" + (from == null ? "—" : from.name())));
         log(row.getId(),row.getStudentId(),row.getPeriodId(),"SAVED","最后保存覆盖原内容，审核重置");
         // 重新提交不覆盖原驳回记录：旧状态、驳回理由保留在上一条流转中，新流转从当前状态继续。
         recordTransition(row, from, ReviewStatus.PENDING,
                 id == null ? SubmissionTransitionAction.SUBMIT : SubmissionTransitionAction.RESUBMIT,
-                null, null, id == null ? "学生首次提交申报"
+                null, null, id == null
+                        ? (owner ? "学生首次提交申报" : "教师代录，首次提交申报（操作人：" + actorName() + "）")
                         : "学生修改后重新提交" + (from == null ? "" : "（原状态：" + from.getLabel() + "）"));
         // 重复申报不做硬拦截；学生确认软提醒后继续提交时，把风险记录进审计供后续人工甄别。
         if (id == null) {
@@ -240,7 +246,8 @@ public class EvaluationSubmissionService {
     /** 审核人开始审核：待审核 → 审核中，记录流转与操作人；不改变计分。 */
     public EvaluationSubmission startReview(Long id) {
         access.requireReviewer();
-        var row=submission(id); writable(lockedPeriod(row.getPeriodId()),student(row.getStudentId()),false);
+        var row=submission(id); requireNotSelfReview(row);
+        writable(lockedPeriod(row.getPeriodId()),student(row.getStudentId()),false);
         if (row.getStatus() == ReviewStatus.IN_REVIEW) return withReviewerName(row);
         require(row.getStatus() == ReviewStatus.PENDING, "仅待审核申报可以开始审核");
         var before = AuditSnapshots.submission(row);
@@ -293,7 +300,8 @@ public class EvaluationSubmissionService {
      * 批量调用方通过 REQUIRES_NEW 事务模板隔离每条结果，失败条目不会回滚其他条目。
      */
     private EvaluationSubmission doReview(Long id, ReviewInput in) {
-        var row=submission(id); writable(lockedPeriod(row.getPeriodId()),student(row.getStudentId()),false);
+        var row=submission(id); requireNotSelfReview(row);
+        writable(lockedPeriod(row.getPeriodId()),student(row.getStudentId()),false);
         var from=row.getStatus();
         var before=AuditSnapshots.submission(row);
         BigDecimal beforeScore=row.getApprovedScore();
@@ -707,6 +715,24 @@ public class EvaluationSubmissionService {
 
     private void changed(EvaluationSubmission row) { events.publishEvent(new EvaluationChangedEvent(row.getPeriodId(),row.getStudentId(),EvaluationChangedEvent.Kind.STUDENT_CHANGED)); }
     private EvaluationStudent student(Long id) { return students.findById(id).orElseThrow(()->BizException.notFound("学生")); }
+
+    /** 审计文案里的操作人：优先姓名，其次账号 */
+    private String actorName() {
+        var u = access.current();
+        return u.name() == null || u.name().isBlank() ? String.valueOf(u.account()) : u.name();
+    }
+
+    /**
+     * 自审隔离：当前登录人不得审核「本人账号对应学生档案」的申报。
+     * 之前 reviewer 可以对自己提交的申报直接点通过，等于自报自批刷分。
+     */
+    private void requireNotSelfReview(EvaluationSubmission row) {
+        var me = access.current();
+        var s = student(row.getStudentId());
+        if (me.id() != null && me.id().equals(s.getUserId())) {
+            throw BizException.forbidden("不能审核本人的申报");
+        }
+    }
     private EvaluationPeriod lockedPeriod(Long id) { return periods.lockById(id).orElseThrow(()->BizException.notFound("周期")); }
     private EvaluationPeriod period(Long id) { return periods.findById(id).orElseThrow(()->BizException.notFound("周期")); }
     private EvaluationSubmission submission(Long id) {

@@ -24,6 +24,10 @@ class ScoreAlgorithmTest {
     @Test void approvedPenaltyDeductsFromCategoryAndWeightedTotal() {
         assertEquals(new BigDecimal("17.0000"),ScoreAlgorithm.calculate(List.of(record(1,Category.MORAL,"-2"))).total());
     }
+    @Test void totalIsFlooredAtZeroWhenPenaltyExceedsBase() {
+        // 异常大的负分不应把总分打成负数（封顶逻辑只压上限，下限需要单独保护）
+        assertEquals(new BigDecimal("0.0000"),ScoreAlgorithm.calculate(List.of(record(1,Category.MORAL,"-99999"))).total());
+    }
     @Test void baseScoresCanBeOverriddenForTesting() {
         var stat=ScoreAlgorithm.calculate(List.of(),Map.of(),BigDecimal.ZERO);
         assertEquals(new BigDecimal("0.0000"),stat.total());

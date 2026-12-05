@@ -74,6 +74,11 @@ public final class ScoreAlgorithm {
         }
         // 分项原始分同样按政策封顶，避免公示里出现超过满分的单项。
         for (Category c : Category.values()) sums.put(c, sums.get(c).min(CAP_SCORES.get(c)));
+        // 下限保护：允许扣分（负数）是政策要求，但总分不该出现负数——
+        // 否则一条异常的巨大负分就能把学生总分打成 -250，公示和排名都会失真。
+        if (total.signum() < 0) {
+            total = BigDecimal.ZERO;
+        }
         return new Score(Map.copyOf(sums), total.setScale(4, RoundingMode.HALF_UP), Set.copyOf(unique.keySet()));
     }
 }
