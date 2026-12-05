@@ -37,6 +37,26 @@ public class GlobalExceptionHandler {
                 .body(Map.of("code", 400, "message", "文件过大，单个文件不能超过 15MB"));
     }
 
+    /** Content-Type 不被接口支持（例如给 JSON 接口发 text/plain）：415，不是 500。 */
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Map<String, Object>> handleUnsupportedMediaType(
+            org.springframework.web.HttpMediaTypeNotSupportedException ex) {
+        return ResponseEntity.status(415)
+                .body(Map.of("code", 415, "message", "请求格式不支持，请使用 application/json"));
+    }
+
+    /** 参数缺失/类型不匹配/JSON 解析失败属于客户端错误，不应伪装成 500 服务器故障。 */
+    @ExceptionHandler({
+            org.springframework.web.bind.MissingServletRequestParameterException.class,
+            org.springframework.web.bind.MissingPathVariableException.class,
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+            org.springframework.http.converter.HttpMessageNotReadableException.class})
+    public ResponseEntity<Map<String, Object>> handleBadRequest(Exception ex) {
+        log.warn("请求参数不合法: {}", ex.getMessage());
+        return ResponseEntity.status(400)
+                .body(Map.of("code", 400, "message", "请求参数不合法"));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleOther(Exception ex) {
         log.error("未处理异常", ex);
