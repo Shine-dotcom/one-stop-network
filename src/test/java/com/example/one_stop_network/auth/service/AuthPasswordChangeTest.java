@@ -45,7 +45,7 @@ class AuthPasswordChangeTest {
 
     private static AuthService service(UserRepository users, PasswordEncoder encoder) {
         return new AuthService(users, mock(EvaluationStudentRepository.class), encoder,
-                mock(HttpSessionSecurityContextRepository.class));
+                mock(HttpSessionSecurityContextRepository.class), mock(LoginAttemptService.class));
     }
 
     private static Authentication auth(String account) {
@@ -99,7 +99,7 @@ class AuthPasswordChangeTest {
 
         var tooShort = assertThrows(BizException.class, () -> service.changePassword(
                 auth("2026000001"), new ChangePasswordRequest("123456", "123")));
-        assertTrue(tooShort.getMessage().contains("6~32 位"), tooShort.getMessage());
+        assertTrue(tooShort.getMessage().contains("8~32 位"), tooShort.getMessage());
 
         var same = assertThrows(BizException.class, () -> service.changePassword(
                 auth("2026000001"), new ChangePasswordRequest("123456", "123456")));
@@ -119,7 +119,8 @@ class AuthPasswordChangeTest {
         when(users.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         new AuthService(users, mock(EvaluationStudentRepository.class), encoder,
-                mock(HttpSessionSecurityContextRepository.class)).resetToInitialPassword(user, "123456");
+                mock(HttpSessionSecurityContextRepository.class), mock(LoginAttemptService.class))
+                .resetToInitialPassword(user, "123456");
 
         assertEquals("hash-init", user.getPassword());
         assertTrue(user.getMustChangePassword());

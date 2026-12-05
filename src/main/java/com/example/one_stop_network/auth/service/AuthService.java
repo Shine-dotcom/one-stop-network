@@ -5,6 +5,7 @@ import com.example.one_stop_network.auth.dto.ChangePasswordRequest;
 import com.example.one_stop_network.auth.dto.LoginRequest;
 import com.example.one_stop_network.auth.entity.User;
 import com.example.one_stop_network.auth.repository.UserRepository;
+import com.example.one_stop_network.auth.security.PasswordPolicy;
 import com.example.one_stop_network.common.exception.BizException;
 import com.example.one_stop_network.evaluation.domain.EvaluationStudent;
 import com.example.one_stop_network.evaluation.repository.EvaluationStudentRepository;
@@ -27,35 +28,61 @@ import java.util.List;
 
 /**
  * 认证服务：账号密码登录（BCrypt 校验），登录态写入 HTTP Session（Redis）。
+ *
+ * <p>登录链路的安全约束（改动时一起看）：失败计数与锁定、账号不存在时的等时校验、
+ * 登录成功后轮换 sessionId、口令强度统一走 {@link PasswordPolicy}。</p>
  */
 @Service
 public class AuthService {
+
+    /** 账号不存在时用来消耗等量 CPU 的假哈希（BCrypt 10 轮），仅用于抹平响应时间差异。 */
+    private static final String DUMMY_PASSWORD_HASH =
+            "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
     private final UserRepository userRepository;
     private final EvaluationStudentRepository studentRepository;
     private final PasswordEncoder passwordEncoder;
     private final HttpSessionSecurityContextRepository securityContextRepository;
+    private final LoginAttemptService loginAttempts;
 
     public AuthService(UserRepository userRepository,
                        EvaluationStudentRepository studentRepository,
                        PasswordEncoder passwordEncoder,
-                       HttpSessionSecurityContextRepository securityContextRepository) {
+                       HttpSessionSecurityContextRepository securityContextRepository,
+                       LoginAttemptService loginAttempts) {
         this.userRepository = userRepository;
         this.studentRepository = studentRepository;
         this.passwordEncoder = passwordEncoder;
         this.securityContextRepository = securityContextRepository;
+        this.loginAttempts = loginAttempts;
     }
 
     public AuthUserView login(LoginRequest req, HttpServletRequest request, HttpServletResponse response) {
         if (req == null || req.username() == null || req.password() == null) {
             throw BizException.badRequest("请输入账号和密码");
         }
-        User user = userRepository.findByUsername(req.username().trim())
-                .orElseThrow(() -> BizException.unauthorized("账号或密码错误"));
-        if (!Boolean.TRUE.equals(user.getEnabled())
-                || !passwordEncoder.matches(req.password(), user.getPassword())) {
+        String username = req.username().trim();
+        String clientIp = clientIp(request);
+
+        // 1. 先看是否已被锁定：锁定期间不校验口令，避免用口令正确与否探测锁定状态
+        loginAttempts.assertNotLocked(username, clientIp);
+
+        User user = userRepository.findByUsername(username).orElse(null);
+        // 先做口令校验再判账号状态：禁用账号也走一次 BCrypt，避免用响应时间区分「不存在/被禁用」
+        boolean passwordOk = user != null && passwordEncoder.matches(req.password(), user.getPassword());
+        boolean matched = passwordOk && Boolean.TRUE.equals(user.getEnabled());
+        if (!matched) {
+            // 账号不存在时也执行一次 BCrypt 校验，抹平「账号是否存在」的响应时间差异
+            if (user == null) {
+                passwordEncoder.matches(req.password(), DUMMY_PASSWORD_HASH);
+            }
+            loginAttempts.recordFailure(username, clientIp);
             throw BizException.unauthorized("账号或密码错误");
         }
+
+        // 2. 登录成功：清空失败计数，登录后轮换会话 ID（防会话固定）
+        loginAttempts.recordSuccess(username);
+        rotateSessionId(request);
 
         List<GrantedAuthority> authorities = parseAuthorities(user.getAuthorities());
         Authentication authentication = UsernamePasswordAuthenticationToken
@@ -130,16 +157,16 @@ public class AuthService {
                 .orElseThrow(() -> BizException.unauthorized("账号不存在"));
         String oldPassword = req.oldPassword() == null ? "" : req.oldPassword();
         String newPassword = req.newPassword() == null ? "" : req.newPassword();
-        if (!passwordEncoder.matches(oldPassword, user.getPassword()))
+        if (!passwordEncoder.matches(oldPassword, user.getPassword())) {
             throw BizException.badRequest("原密码不正确");
-        if (newPassword.length() < 6 || newPassword.length() > 32)
-            throw BizException.badRequest("新密码长度需为 6~32 位");
-        if (newPassword.trim().length() != newPassword.length())
-            throw BizException.badRequest("新密码首尾不能包含空格");
-        if (newPassword.equals(oldPassword))
+        }
+        if (newPassword.equals(oldPassword)) {
             throw BizException.badRequest("新密码不能与原密码相同");
-        if (newPassword.equals(user.getUsername()))
+        }
+        if (newPassword.equals(user.getUsername())) {
             throw BizException.badRequest("新密码不能与账号（学号/工号）相同");
+        }
+        PasswordPolicy.validate(user.getUsername(), newPassword);
 
         user.setPassword(passwordEncoder.encode(newPassword));
         user.setMustChangePassword(false);
@@ -154,5 +181,26 @@ public class AuthService {
         user.setMustChangePassword(true);
         user.setPasswordChangedAt(null);
         return userRepository.save(user);
+    }
+
+    /**
+     * 登录成功后轮换 sessionId，防会话固定：攻击者预先塞给受害者一个已知 sessionId，
+     * 受害者登录后该 ID 变成已认证会话，攻击者即可复用。轮换后旧 ID 作废。
+     */
+    private void rotateSessionId(HttpServletRequest request) {
+        try {
+            request.changeSessionId();
+        } catch (IllegalStateException noSessionYet) {
+            // 本次请求本来就没有会话（首次登录），没有可轮换的对象
+        }
+    }
+
+    /**
+     * 客户端 IP：nginx 反代后需要 {@code server.forward-headers-strategy=native} 才能还原真实地址，
+     * 还原后 getRemoteAddr 即为客户端 IP。直接暴露在公网时不要信任 X-Forwarded-For（可伪造）。
+     */
+    private String clientIp(HttpServletRequest request) {
+        String remote = request.getRemoteAddr();
+        return remote == null || remote.isBlank() ? "unknown" : remote;
     }
 }

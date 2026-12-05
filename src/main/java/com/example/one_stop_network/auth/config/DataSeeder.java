@@ -9,6 +9,7 @@ import com.example.one_stop_network.news.repository.NewsColumnRepository;
 import com.example.one_stop_network.news.repository.NewsRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -35,6 +36,16 @@ public class DataSeeder implements ApplicationRunner {
     private final NewsRepository newsRepository;
     private final PasswordEncoder passwordEncoder;
 
+    /** 是否写入演示数据（账号/栏目/新闻）。生产环境应设为 false，只保留一个超级管理员。 */
+    // 注意：.env 是 properties 文件，键名不会做「下划线转点号」的宽松绑定，
+    // 因此这里同时接受点号写法与部署脚本使用的 APP_DEMO_SEED_ENABLED。
+    @Value("${app.demo-seed.enabled:${APP_DEMO_SEED_ENABLED:true}}")
+    private boolean demoSeedEnabled;
+
+    /** 演示数据关闭时用于初始化超级管理员的一次性密码；留空则不创建账号。 */
+    @Value("${app.seed.superadmin-password:${APP_SEED_SUPERADMIN_PASSWORD:}}")
+    private String seedSuperAdminPassword;
+
     public DataSeeder(UserRepository userRepository,
                       NewsColumnRepository columnRepository,
                       NewsRepository newsRepository,
@@ -48,6 +59,14 @@ public class DataSeeder implements ApplicationRunner {
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
+        if (!demoSeedEnabled) {
+            seedSuperAdminOnly();
+            return;
+        }
+
+        log.warn("演示数据已启用：将创建含弱口令 123456 的演示账号（superadmin/admin/student）。"
+                + "生产环境必须设置 APP_DEMO_SEED_ENABLED=false");
+
         User superAdmin = seedUser("superadmin", "系统管理员",
                 "ROLE_SUPER_ADMIN,ROLE_ADMIN,ROLE_STUDENT,ROLE_TEACHER,ROLE_SCHOOL_LEADER");
         User admin = seedUser("admin", "张老师",
@@ -63,6 +82,33 @@ public class DataSeeder implements ApplicationRunner {
             seedNews(campus, notice, activity, superAdmin, student);
             log.info("已初始化示例新闻数据");
         }
+    }
+
+    /**
+     * 生产模式：库中没有任何超级管理员时，用 app.seed.superadmin-password 创建一个。
+     * 已存在则什么都不做（不覆盖密码、不补建其他账号/栏目/新闻）。
+     */
+    private void seedSuperAdminOnly() {
+        if (userRepository.findByUsername("superadmin").isPresent()) {
+            log.info("超级管理员已存在，跳过初始化");
+            return;
+        }
+        if (seedSuperAdminPassword == null || seedSuperAdminPassword.isBlank()) {
+            log.warn("未配置 app.seed.superadmin-password，且库中没有超级管理员；跳过账号初始化");
+            return;
+        }
+        User user = new User();
+        user.setUsername("superadmin");
+        user.setPassword(passwordEncoder.encode(seedSuperAdminPassword));
+        user.setDisplayName("系统管理员");
+        user.setAuthorities("ROLE_SUPER_ADMIN,ROLE_ADMIN,ROLE_STUDENT,ROLE_TEACHER,ROLE_SCHOOL_LEADER");
+        user.setEnabled(true);
+        // 初始密码来自部署机上的 secret 文件，第一次登录必须改掉，避免“部署完就长期用初始口令”
+        user.setMustChangePassword(true);
+        user.setPasswordChangedAt(null);
+        userRepository.save(user);
+        log.warn("已创建超级管理员 superadmin（初始密码来自 app.seed.superadmin-password），"
+                + "首次登录将被强制修改密码");
     }
 
     private User seedUser(String username, String displayName, String authorities) {

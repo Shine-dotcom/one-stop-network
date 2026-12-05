@@ -31,7 +31,8 @@ class AuthServiceFrozenStatusTest {
         var users = mock(UserRepository.class);
         var students = mock(EvaluationStudentRepository.class);
         var encoder = mock(PasswordEncoder.class);
-        var service = new AuthService(users, students, encoder, mock(HttpSessionSecurityContextRepository.class));
+        var service = new AuthService(users, students, encoder, mock(HttpSessionSecurityContextRepository.class),
+                mock(LoginAttemptService.class));
 
         var user = new User();
         user.setUsername("student");
@@ -64,7 +65,8 @@ class AuthServiceFrozenStatusTest {
         var users = mock(UserRepository.class);
         var students = mock(EvaluationStudentRepository.class);
         var encoder = mock(PasswordEncoder.class);
-        var service = new AuthService(users, students, encoder, mock(HttpSessionSecurityContextRepository.class));
+        var service = new AuthService(users, students, encoder, mock(HttpSessionSecurityContextRepository.class),
+                mock(LoginAttemptService.class));
 
         var user = new User();
         user.setUsername("student");
