@@ -2,6 +2,7 @@ package com.example.one_stop_network.evaluation.grade;
 
 import com.example.one_stop_network.auth.entity.User;
 import com.example.one_stop_network.auth.repository.UserRepository;
+import com.example.one_stop_network.evaluation.grade.api.ManualGradeRequest;
 import com.example.one_stop_network.evaluation.grade.service.GradeImportService;
 import com.example.one_stop_network.evaluation.grade.service.GradeTemplateWriter;
 import com.example.one_stop_network.evaluation.repository.EvaluationAuditRepository;
@@ -77,5 +78,70 @@ class GradeImportPersistenceTest {
         var actions = audits.findAll().stream().map(a -> a.getAction()).toList();
         assertTrue(actions.contains("GRADE_IMPORTED"));
         assertTrue(actions.contains("GRADE_CONFIRMED"));
+    }
+
+    @Test void manualEntryCreatesParsedBatchAndConfirms() {
+        String suffix = UUID.randomUUID().toString();
+        var user = new User();
+        user.setUsername("grade-manual-" + suffix);
+        user.setPassword("test-only");
+        user.setDisplayName("手动录入测试");
+        user.setAuthorities("ROLE_ADMIN");
+        user = users.saveAndFlush(user);
+        when(currentUser.requireCurrentUser()).thenReturn(
+                new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), Set.of("ROLE_ADMIN")));
+        String className = "M-" + suffix;
+        var student = submissions.saveStudent(null, new StudentInput(user.getId(), "M-" + suffix, className, false));
+        String number = student.getStudentNumber();
+
+        var request = new ManualGradeRequest("2026-2027", className, "第一学期", List.of(
+                new ManualGradeRequest.Row(number, "手动录入测试", "C1", "高等数学", "4", "90", ""),
+                new ManualGradeRequest.Row(number, "手动录入测试", "C2", "大学英语", "3", "优秀", ""),
+                new ManualGradeRequest.Row(number, "手动录入测试", "C3", "大学物理", "3", "缺考", "缓考"),
+                new ManualGradeRequest.Row(number, "手动录入测试", "C4", "大学化学", "0", "88", ""),
+                // 整行留空应被忽略，不计入数据行
+                new ManualGradeRequest.Row("", "", "", "", "", "", "")
+        ));
+
+        var detail = service.manual(request);
+        assertEquals(4, detail.importView().totalRows());
+        assertEquals(3, detail.importView().validRows());
+        assertEquals(1, detail.importView().errorRows());
+        assertEquals(0, detail.importView().unknownStudents());
+        assertTrue(detail.importView().originalFilename().startsWith("手动录入"));
+        assertEquals(1, detail.students().size());
+        var summary = detail.students().get(0);
+        assertEquals(student.getId(), summary.matchedStudentId());
+        // 90×4 + 95×3 + 60×3 = 825，总学分 10 → 82.5 分；(4.0×4 + 4.5×3 + 1.0×3)/10 = 3.25
+        assertEquals(new BigDecimal("82.5000"), summary.weightedAverage());
+        assertEquals(new BigDecimal("3.2500"), summary.weightedGpa());
+        assertEquals(new BigDecimal("37.1250"), summary.academicScore());
+        assertEquals(1, detail.errors().size());
+
+        var confirmed = service.confirm(detail.importView().id());
+        assertEquals("CONFIRMED", confirmed.importView().status().name());
+
+        var actions = audits.findAll().stream().map(a -> a.getAction()).toList();
+        assertTrue(actions.contains("GRADE_IMPORTED"));
+    }
+
+    @Test void manualEntryRejectsEmptyRows() {
+        String suffix = UUID.randomUUID().toString();
+        var user = new User();
+        user.setUsername("grade-manual-empty-" + suffix);
+        user.setPassword("test-only");
+        user.setDisplayName("手动录入空行测试");
+        user.setAuthorities("ROLE_ADMIN");
+        user = users.saveAndFlush(user);
+        when(currentUser.requireCurrentUser()).thenReturn(
+                new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), Set.of("ROLE_ADMIN")));
+        String className = "E-" + suffix;
+        submissions.saveStudent(null, new StudentInput(user.getId(), "E-" + suffix, className, false));
+
+        var request = new ManualGradeRequest("2026-2027", className, "全学年",
+                List.of(new ManualGradeRequest.Row("", "", "", "", "", "", "")));
+        var error = assertThrows(com.example.one_stop_network.common.exception.BizException.class,
+                () -> service.manual(request));
+        assertTrue(error.getMessage().contains("至少录入一条成绩"));
     }
 }

@@ -27,4 +27,12 @@ public class GradeWorkbookParser {
         if (transcriptParser.looksLikeTranscript(sheet)) return transcriptParser.parse(sheet);
         return longParser.parseSheet(sheet);
     }
+
+    /**
+     * 网页端手动录入：不经过 .xlsx 文件，直接用与模板一致的表头 + 数据行解析，
+     * 与文件导入共用同一套列识别、政策口径（免修/缓考）与绩点校验。
+     */
+    public GradeSheetParser.ParsedSheet parseSheet(List<List<String>> sheet) {
+        return longParser.parseSheet(sheet);
+    }
 }

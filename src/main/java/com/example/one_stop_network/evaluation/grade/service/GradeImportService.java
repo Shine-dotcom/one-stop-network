@@ -4,6 +4,7 @@ import com.example.one_stop_network.common.exception.BizException;
 import com.example.one_stop_network.evaluation.audit.*;
 import com.example.one_stop_network.evaluation.domain.EvaluationAudit;
 import com.example.one_stop_network.evaluation.domain.EvaluationStudent;
+import com.example.one_stop_network.evaluation.grade.api.ManualGradeRequest;
 import com.example.one_stop_network.evaluation.grade.domain.EvaluationCourseGrade;
 import com.example.one_stop_network.evaluation.grade.domain.EvaluationGradeImport;
 import com.example.one_stop_network.evaluation.grade.domain.EvaluationStudentGrade;
@@ -41,6 +42,11 @@ public class GradeImportService {
     private static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
     private static final String DEFAULT_TERM = "全学年";
     private static final int MAX_ERROR_SUMMARY = 4000;
+    /** 手动录入的行数上限，与 .xlsx 读取器保持一致。 */
+    private static final int MAX_MANUAL_ROWS = 5000;
+    /** 手动录入的固定表头：与下载模板的列顺序一致。 */
+    private static final List<String> MANUAL_HEADERS =
+            List.of("学号", "姓名", "课程代码", "课程", "学分", "成绩", "备注");
 
     public record ImportView(Long id, String academicYear, String className, String term, String originalFilename,
                              GradeImportStatus status, int totalRows, int validRows, int errorRows,
@@ -103,17 +109,84 @@ public class GradeImportService {
         access.requirePeriodAdmin();
         String year = text(academicYear, 32, "学年");
         String clazz = text(className, 128, "班级");
+        access.requireClassAccess(clazz);
         String normalizedTerm = term(term);
         require(!students.findByClassName(clazz).isEmpty(), "该班级暂无学生档案，请先维护学生档案");
         String filename = requireXlsx(file);
         GradeSheetParser.ParsedSheet sheet = readSheet(file);
         if (sheet.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
             throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩列");
+        return persist(year, clazz, normalizedTerm, filename, sheet, "辅导员导入班级成绩文件");
+    }
 
+    /**
+     * 网页端手动录入成绩：不依赖 .xlsx 文件，按模板的 7 列逐行提交，
+     * 与文件导入共用同一套解析、校验、聚合与审计口径，落库后同样先进入 PARSED 待确认。
+     */
+    @Transactional
+    public Detail manual(ManualGradeRequest request) {
+        access.requirePeriodAdmin();
+        if (request == null) throw BizException.badRequest("请填写要录入的成绩");
+        String year = text(request.academicYear(), 32, "学年");
+        String clazz = text(request.className(), 128, "班级");
+        access.requireClassAccess(clazz);
+        String normalizedTerm = term(request.term());
+        require(!students.findByClassName(clazz).isEmpty(), "该班级暂无学生档案，请先维护学生档案");
+        List<List<String>> sheet = manualSheet(request.rows());
+        GradeSheetParser.ParsedSheet parsed;
+        try {
+            parsed = parser.parseSheet(sheet);
+        } catch (BizException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw BizException.badRequest("解析手动录入的成绩失败：" + ex.getMessage());
+        }
+        if (parsed.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
+            throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩");
+        int dataRows = parsed.totalRows();
+        return persist(year, clazz, normalizedTerm, "手动录入（" + dataRows + " 行）", parsed,
+                "辅导员在网页端手动录入班级成绩");
+    }
+
+    /** 把手动录入的行拼成与模板一致的表头 + 数据行，空行直接跳过。 */
+    private static List<List<String>> manualSheet(List<ManualGradeRequest.Row> rows) {
+        if (rows == null || rows.isEmpty()) throw BizException.badRequest("请至少录入一条成绩");
+        if (rows.size() > MAX_MANUAL_ROWS)
+            throw BizException.badRequest("手动录入最多支持 " + MAX_MANUAL_ROWS + " 行，请分批提交");
+        List<List<String>> sheet = new ArrayList<>();
+        sheet.add(MANUAL_HEADERS);
+        int kept = 0;
+        for (ManualGradeRequest.Row row : rows) {
+            if (row == null) continue;
+            List<String> values = new ArrayList<>(MANUAL_HEADERS.size());
+            values.add(clean(row.studentNumber(), 64));
+            values.add(clean(row.studentName(), 128));
+            values.add(clean(row.courseCode(), 64));
+            values.add(clean(row.courseName(), 255));
+            values.add(clean(row.credit(), 32));
+            values.add(clean(row.score(), 32));
+            values.add(clean(row.note(), 255));
+            if (values.stream().allMatch(String::isBlank)) continue;
+            sheet.add(values);
+            kept++;
+        }
+        if (kept == 0) throw BizException.badRequest("请至少录入一条成绩");
+        return sheet;
+    }
+
+    private static String clean(String value, int max) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        return trimmed.length() > max ? trimmed.substring(0, max) : trimmed;
+    }
+
+    /** 批次、课程行、学生汇总与审计的统一落库入口：文件导入与手动录入完全复用。 */
+    private Detail persist(String year, String clazz, String term, String filename,
+                           GradeSheetParser.ParsedSheet sheet, String auditReason) {
         EvaluationGradeImport batch = new EvaluationGradeImport();
         batch.setAcademicYear(year);
         batch.setClassName(clazz);
-        batch.setTerm(normalizedTerm);
+        batch.setTerm(term);
         batch.setOriginalFilename(filename);
         batch.setStatus(GradeImportStatus.PARSED);
         batch.setTotalRows(sheet.totalRows());
@@ -158,8 +231,8 @@ public class GradeImportService {
                 .object(AuditObjectType.GRADE_IMPORT, batch.getId())
                 .academicYear(year)
                 .after(AuditSnapshots.json(AuditSnapshots.gradeImport(batch)))
-                .reason("辅导员导入班级成绩文件")
-                .remark("文件=" + filename + "；有效行=" + batch.getValidRows() + "；错误行=" + batch.getErrorRows()));
+                .reason(auditReason)
+                .remark("来源=" + filename + "；有效行=" + batch.getValidRows() + "；错误行=" + batch.getErrorRows()));
         return detail(batch.getId());
     }
 
@@ -175,6 +248,7 @@ public class GradeImportService {
         if (sheet.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
             throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩列");
         String clazz = className == null || className.isBlank() ? null : className.trim();
+        if (clazz != null) access.requireClassAccess(clazz);
         Map<String, Aggregate> aggregates = aggregate(sheet.rows(), clazz);
         List<StudentGradeView> students = aggregates.values().stream().map(Aggregate::toView).toList();
         List<CourseGradeView> errors = sheet.rows().stream()
@@ -189,6 +263,7 @@ public class GradeImportService {
     public Detail confirm(Long id) {
         access.requirePeriodAdmin();
         EvaluationGradeImport batch = imports.findById(id).orElseThrow(() -> BizException.notFound("成绩导入批次"));
+        access.requireClassAccess(batch.getClassName());
         if (batch.getStatus() == GradeImportStatus.FAILED)
             throw BizException.badRequest("解析失败的批次不能确认，请重新上传");
         if (batch.getStatus() != GradeImportStatus.CONFIRMED) {
@@ -214,16 +289,20 @@ public class GradeImportService {
     public List<ImportView> list(String academicYear, String className) {
         access.requirePeriodAdmin();
         List<EvaluationGradeImport> rows;
-        if (academicYear != null && !academicYear.isBlank() && className != null && !className.isBlank())
+        if (academicYear != null && !academicYear.isBlank() && className != null && !className.isBlank()) {
+            access.requireClassAccess(className.trim());
             rows = imports.findActiveByScope(academicYear.trim(), className.trim());
-        else rows = imports.findActive(org.springframework.data.domain.PageRequest.of(0, 100));
-        return rows.stream().map(ImportView::from).toList();
+        } else rows = imports.findActive(org.springframework.data.domain.PageRequest.of(0, 100));
+        // 班主任在未指定班级时只看绑定班级的批次。
+        return rows.stream().filter(item -> access.canAccessClass(item.getClassName()))
+                .map(ImportView::from).toList();
     }
 
     @Transactional(readOnly = true)
     public Detail detail(Long id) {
         access.requirePeriodAdmin();
         EvaluationGradeImport batch = imports.findById(id).orElseThrow(() -> BizException.notFound("成绩导入批次"));
+        access.requireClassAccess(batch.getClassName());
         if (batch.isDeleted()) throw BizException.notFound("成绩导入批次");
         List<CourseGradeView> errors = courseGrades.findByImportIdOrderByRowNumberAsc(id).stream()
                 .filter(item -> !item.isIncluded())
@@ -239,6 +318,7 @@ public class GradeImportService {
     public void delete(Long id, String reason) {
         access.requirePeriodAdmin();
         EvaluationGradeImport batch = imports.findById(id).orElseThrow(() -> BizException.notFound("成绩导入批次"));
+        access.requireClassAccess(batch.getClassName());
         if (batch.isDeleted()) throw BizException.notFound("成绩导入批次");
         if (batch.getStatus() == GradeImportStatus.CONFIRMED)
             throw BizException.badRequest("已确认的成绩批次不可删除，请重新导入新版本");
@@ -265,6 +345,7 @@ public class GradeImportService {
         access.requirePeriodAdmin();
         String year = text(academicYear, 32, "学年");
         String clazz = text(className, 128, "班级");
+        access.requireClassAccess(clazz);
         String normalizedTerm = term(term);
         var latest = imports.findActiveLatest(year, clazz, normalizedTerm, GradeImportStatus.CONFIRMED,
                 org.springframework.data.domain.PageRequest.of(0, 1)).stream().findFirst();

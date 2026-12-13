@@ -32,6 +32,15 @@ public class GradeImportController {
         return service.upload(academicYear, className, term, file);
     }
 
+    /**
+     * 手动录入成绩：不传文件，按模板 7 列提交行数据（与 .xlsx 模板列顺序一致）。
+     * 落库后同样先进入 PARSED，需再调用 confirm 才作为建周期前的正式数据。
+     */
+    @PostMapping(value = "/imports/manual", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public GradeImportService.Detail manual(@RequestBody ManualGradeRequest request) {
+        return service.manual(request);
+    }
+
     /** 只换算、不落库：上传教务系统成绩单或标准模板，直接返回加权平均分/绩点/智育折算分。 */
     @PostMapping(value = "/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public GradeImportService.Preview preview(@RequestParam(required = false) String className,
