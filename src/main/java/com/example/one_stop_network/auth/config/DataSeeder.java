@@ -17,11 +17,13 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.List;
 
 /**
  * 演示数据初始化（幂等）：
+ * - 固定栏目：10 个内置栏目（校园新闻 / 通知公告 / 活动风采 / 党建思政 / 学风建设 /
+ *   评奖评优 / 就业创业 / 社区服务 / 心理健康 / 安全稳定），生产环境同样会补齐；
  * - 账号：superadmin（超级管理员）、admin（普通管理员）、student（学生）
- * - 栏目：校园新闻 / 通知公告 / 活动风采
  * - 示例新闻：两篇已发布 + 一篇学生草稿
  *
  * 超级管理员同时具备三级审核角色，便于在只有三个账号时完整演示审核链路。
@@ -30,6 +32,20 @@ import java.time.Instant;
 public class DataSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DataSeeder.class);
+
+    /** 固定栏目：名称、简介、排序。顺序即前台导航顺序，是产品信息架构的一部分。 */
+    private static final List<ColumnSeed> FIXED_COLUMNS = List.of(
+            new ColumnSeed("校园新闻", "学校要闻与校园动态", 1),
+            new ColumnSeed("通知公告", "面向全校的通知与公告", 2),
+            new ColumnSeed("活动风采", "学生社区活动展示", 3),
+            new ColumnSeed("党建思政", "党支部动态、主题教育与理论学习", 4),
+            new ColumnSeed("学风建设", "学业帮扶、竞赛获奖与考研榜样", 5),
+            new ColumnSeed("评奖评优", "综测结果、奖学金与评优公示", 6),
+            new ColumnSeed("就业创业", "招聘信息、实习岗位与双创项目", 7),
+            new ColumnSeed("社区服务", "宿舍管理、报修与一站式办事指南", 8),
+            new ColumnSeed("心理健康", "心理活动、情绪自助与咨询预约", 9),
+            new ColumnSeed("安全稳定", "反诈防骗、消防与安全教育", 10)
+    );
 
     private final UserRepository userRepository;
     private final NewsColumnRepository columnRepository;
@@ -59,6 +75,10 @@ public class DataSeeder implements ApplicationRunner {
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
+        // 固定栏目属于产品内置的信息架构，与演示开关无关：生产环境也要补齐
+        List<NewsColumn> columns = seedFixedColumns();
+        log.info("固定栏目已就绪：{}", columns.stream().map(NewsColumn::getName).toList());
+
         if (!demoSeedEnabled) {
             seedSuperAdminOnly();
             return;
@@ -74,9 +94,10 @@ public class DataSeeder implements ApplicationRunner {
         User student = seedUser("student", "林小满",
                 "ROLE_STUDENT");
 
-        NewsColumn campus = seedColumn("校园新闻", "学校要闻与校园动态", 1);
-        NewsColumn notice = seedColumn("通知公告", "面向全校的通知与公告", 2);
-        NewsColumn activity = seedColumn("活动风采", "学生社区活动展示", 3);
+        // 顺序与 FIXED_COLUMNS 一致，示例新闻固定挂在前三个栏目上
+        NewsColumn campus = columns.get(0);
+        NewsColumn notice = columns.get(1);
+        NewsColumn activity = columns.get(2);
 
         if (newsRepository.count() == 0) {
             seedNews(campus, notice, activity, superAdmin, student);
@@ -124,15 +145,39 @@ public class DataSeeder implements ApplicationRunner {
         });
     }
 
-    private NewsColumn seedColumn(String name, String description, int sortOrder) {
-        return columnRepository.findByName(name).orElseGet(() -> {
+    private List<NewsColumn> seedFixedColumns() {
+        return FIXED_COLUMNS.stream().map(this::seedColumn).toList();
+    }
+
+    /**
+     * 按名称幂等补齐固定栏目：已存在则只补 builtin 标记和空白简介，
+     * 不覆盖管理员改过的简介、排序与启停状态。
+     */
+    private NewsColumn seedColumn(ColumnSeed seed) {
+        return columnRepository.findByName(seed.name()).map(existing -> {
+            boolean changed = false;
+            if (!Boolean.TRUE.equals(existing.getBuiltin())) {
+                existing.setBuiltin(true);
+                changed = true;
+            }
+            if (existing.getDescription() == null || existing.getDescription().isBlank()) {
+                existing.setDescription(seed.description());
+                changed = true;
+            }
+            return changed ? columnRepository.save(existing) : existing;
+        }).orElseGet(() -> {
             NewsColumn column = new NewsColumn();
-            column.setName(name);
-            column.setDescription(description);
-            column.setSortOrder(sortOrder);
+            column.setName(seed.name());
+            column.setDescription(seed.description());
+            column.setSortOrder(seed.sortOrder());
             column.setEnabled(true);
+            column.setBuiltin(true);
             return columnRepository.save(column);
         });
+    }
+
+    /** 固定栏目定义（后台可改顺序/简介/启停，不可删除或改名） */
+    private record ColumnSeed(String name, String description, int sortOrder) {
     }
 
     private void seedNews(NewsColumn campus, NewsColumn notice, NewsColumn activity,

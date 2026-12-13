@@ -55,6 +55,9 @@ public class NewsColumnService {
         requireAdmin();
         NewsColumn c = columnRepository.findById(id)
                 .orElseThrow(() -> BizException.notFound("栏目"));
+        if (Boolean.TRUE.equals(c.getBuiltin()) && isRename(c, req)) {
+            throw BizException.forbidden("固定栏目不可改名；如需新分类请新建栏目");
+        }
         apply(c, req);
         return NewsColumnView.from(columnRepository.save(c));
     }
@@ -64,8 +67,16 @@ public class NewsColumnService {
         requireAdmin();
         NewsColumn c = columnRepository.findById(id)
                 .orElseThrow(() -> BizException.notFound("栏目"));
+        if (Boolean.TRUE.equals(c.getBuiltin())) {
+            throw BizException.forbidden("固定栏目不可删除；如不想展示请停用");
+        }
         // TODO：栏目下存在新闻时禁止删除或要求先迁移（与产品确认后补实现）
         columnRepository.delete(c);
+    }
+
+    /** 请求里带了名称且与当前名称不同，才算改名 */
+    private boolean isRename(NewsColumn c, NewsColumnRequest req) {
+        return req.name() != null && !req.name().isBlank() && !req.name().trim().equals(c.getName());
     }
 
     private void apply(NewsColumn c, NewsColumnRequest req) {

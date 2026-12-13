@@ -8,9 +8,11 @@ public record NewsColumnView(
         String name,
         String description,
         Integer sortOrder,
-        Boolean enabled
+        Boolean enabled,
+        Boolean builtin
 ) {
     public static NewsColumnView from(NewsColumn c) {
-        return new NewsColumnView(c.getId(), c.getName(), c.getDescription(), c.getSortOrder(), c.getEnabled());
+        return new NewsColumnView(c.getId(), c.getName(), c.getDescription(), c.getSortOrder(),
+                c.getEnabled(), c.getBuiltin());
     }
 }

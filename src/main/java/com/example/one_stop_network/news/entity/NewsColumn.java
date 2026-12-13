@@ -39,6 +39,13 @@ public class NewsColumn {
     @Column(nullable = false)
     private Boolean enabled = true;
 
+    /**
+     * 固定栏目：系统内置，不可删除、不可改名（可调顺序/简介/启停）。
+     * 由 DataSeeder 初始化，避免管理员误删后前台导航缺一块。
+     */
+    @Column(nullable = false)
+    private Boolean builtin = false;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -90,6 +97,14 @@ public class NewsColumn {
 
     public void setEnabled(Boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public Boolean getBuiltin() {
+        return builtin;
+    }
+
+    public void setBuiltin(Boolean builtin) {
+        this.builtin = builtin;
     }
 
     public Instant getCreatedAt() {
