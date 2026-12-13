@@ -9,6 +9,7 @@ import com.example.one_stop_network.auth.security.PasswordPolicy;
 import com.example.one_stop_network.common.exception.BizException;
 import com.example.one_stop_network.evaluation.domain.EvaluationStudent;
 import com.example.one_stop_network.evaluation.repository.EvaluationStudentRepository;
+import com.example.one_stop_network.evaluation.roster.StudentRoleLevel;
 import com.example.one_stop_network.news.enums.RoleType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -25,6 +26,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 认证服务：账号密码登录（BCrypt 校验），登录态写入 HTTP Session（Redis）。
@@ -38,6 +40,10 @@ public class AuthService {
     /** 账号不存在时用来消耗等量 CPU 的假哈希（BCrypt 10 轮），仅用于抹平响应时间差异。 */
     private static final String DUMMY_PASSWORD_HASH =
             "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+
+    /** 学生侧四级身份对应的 authority，展示时合并成一条标签（见 {@link #roleLabels}）。 */
+    private static final Set<String> STUDENT_AUTHORITIES = Set.of(
+            "ROLE_STUDENT", "ROLE_CLASS_COMMITTEE", "ROLE_STUDENT_UNION", "ROLE_SCHOOL_UNION");
 
     private final UserRepository userRepository;
     private final EvaluationStudentRepository studentRepository;
@@ -125,17 +131,7 @@ public class AuthService {
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .toList();
-        List<String> labels = new ArrayList<>();
-        for (String authority : authorities) {
-            String label = authority;
-            for (RoleType role : RoleType.values()) {
-                if (role.authority().equals(authority)) {
-                    label = role.getLabel();
-                    break;
-                }
-            }
-            labels.add(label);
-        }
+        List<String> labels = roleLabels(authorities);
         String name = user.getDisplayName();
         String avatar = name == null || name.isEmpty() ? "?" : name.substring(0, 1);
         boolean frozen = student != null && student.isGraduatedFrozen();
@@ -146,6 +142,40 @@ public class AuthService {
                 frozen ? student.getFrozenReason() : null,
                 frozen ? student.getFrozenAt() : null,
                 Boolean.TRUE.equals(user.getMustChangePassword()));
+    }
+
+    /**
+     * 把 authority 翻译成界面展示的角色标签。
+     *
+     * <p>学生侧的四级身份（普通学生/班委/院学生会/校学生会）只输出最高一级：
+     * 账号权限是叠加的，若逐条翻译，一个班委会同时显示“班委”和“普通学生”，
+     * 侧栏取第一条时还会把普通学生误显示成更高等级。教职工身份优先于学生身份显示。</p>
+     */
+    private static List<String> roleLabels(List<String> authorities) {
+        List<String> labels = new ArrayList<>();
+        boolean staff = false;
+        for (RoleType role : RoleType.values()) {
+            if (STUDENT_AUTHORITIES.contains(role.authority())) continue;
+            if (authorities.contains(role.authority())) {
+                labels.add(role.getLabel());
+                staff = true;
+            }
+        }
+        if (!staff) {
+            String studentLabel = studentLabel(authorities);
+            if (studentLabel != null) labels.add(studentLabel);
+        }
+        // 兜底：出现未登记的自定义 authority 时仍展示原始串，避免前端因空数组显示“未登录”
+        return labels.isEmpty() ? authorities : labels;
+    }
+
+    /** 学生四级身份取最高一级；没有任何学生 authority 时返回 null。 */
+    private static String studentLabel(List<String> authorities) {
+        if (authorities.contains("ROLE_SCHOOL_UNION")) return StudentRoleLevel.SCHOOL_UNION.getLabel();
+        if (authorities.contains("ROLE_STUDENT_UNION")) return StudentRoleLevel.COLLEGE_UNION.getLabel();
+        if (authorities.contains("ROLE_CLASS_COMMITTEE")) return StudentRoleLevel.CLASS_COMMITTEE.getLabel();
+        if (authorities.contains("ROLE_STUDENT")) return StudentRoleLevel.STUDENT.getLabel();
+        return null;
     }
 
     /** 修改密码：校验原密码、新密码强度与不重复后更新，并清除“必须改密”标记。 */

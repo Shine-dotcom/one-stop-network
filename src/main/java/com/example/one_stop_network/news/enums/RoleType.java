@@ -11,7 +11,12 @@ public enum RoleType {
     ADMIN("ROLE_ADMIN", "管理员"),
     SCHOOL_LEADER("ROLE_SCHOOL_LEADER", "校领导"),
     TEACHER("ROLE_TEACHER", "普通老师"),
-    STUDENT("ROLE_STUDENT", "学生会/班委"),
+    /**
+     * 学生基础身份：只要开通学生账号就拥有 ROLE_STUDENT，标签是“普通学生”。
+     * 班委/学生会等更高等级由 {@code StudentRoleLevel} 追加对应 authority。
+     * （新闻审核第三级在界面上叫“学生会/班委”，名称见 {@code ReviewLevel}，不要混用这里的标签。）
+     */
+    STUDENT("ROLE_STUDENT", "普通学生"),
     /** 学生角色权限等级（名单导入后由辅导员/超管调整，见 StudentRoleLevel）。 */
     CLASS_COMMITTEE("ROLE_CLASS_COMMITTEE", "班委"),
     STUDENT_UNION("ROLE_STUDENT_UNION", "院学生会"),
