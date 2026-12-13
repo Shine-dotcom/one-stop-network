@@ -113,6 +113,41 @@ class StudentRoleServiceTest {
         assertEquals(4, view.options().size());
     }
 
+    @Test void counselorCanAdjustStudentRoleButTeacherCannot() {
+        var harness = new Harness(counselorAccess());
+        when(harness.students.findById(1L)).thenReturn(Optional.of(student()));
+        var role = new StudentRole();
+        role.setStudentId(1L);
+        role.setStudentNumber("2026000001");
+        role.setRoleCode("STUDENT");
+        role.setRoleLevel(1);
+        role.setAuthorities("ROLE_STUDENT");
+        when(harness.roles.findByStudentId(1L)).thenReturn(Optional.of(role));
+        var user = new User();
+        user.setUsername("2026000001");
+        user.setAuthorities("ROLE_STUDENT");
+        when(harness.users.findById(7L)).thenReturn(Optional.of(user));
+
+        var view = harness.service.update(1L, "CLASS_COMMITTEE", "当选班委");
+
+        assertEquals("CLASS_COMMITTEE", view.roleCode());
+        assertTrue(view.canEdit());
+        assertEquals("ROLE_CLASS_COMMITTEE,ROLE_STUDENT", user.getAuthorities());
+    }
+
+    @Test void counselorScopeIsLimitedToStudentRoleAndEvaluationDuties() {
+        var access = counselorAccess();
+        // 辅导员可做：学生角色调整、申报周期管理、申报审核、本班清单导出。
+        assertTrue(access.studentRoleAdmin());
+        assertTrue(access.periodAdmin());
+        assertTrue(access.reviewer());
+        assertTrue(access.submissionListExportAllowed());
+        // 辅导员不可做：名单导入/审计等管理员专属动作、跨班导出。
+        assertFalse(access.admin());
+        assertFalse(access.exportWholeYearAllowed());
+        assertThrows(BizException.class, access::requireAdmin);
+    }
+
     /* ---------------- harness ---------------- */
 
     @Test void initializeDefaultPermissionsCreatesRoleAndBackfillsAuthorities() {
@@ -180,6 +215,11 @@ class StudentRoleServiceTest {
 
     private static EvaluationAccess adminAccess() {
         return new EvaluationAccess(() -> new CurrentUser(9L, "admin", "张老师", Set.of("ROLE_ADMIN")));
+    }
+
+    private static EvaluationAccess counselorAccess() {
+        return new EvaluationAccess(() -> new CurrentUser(8L, "T2026001", "王老师",
+                Set.of("ROLE_TEACHER", "ROLE_COUNSELOR")));
     }
 
     private static EvaluationAccess studentAccess(Long userId) {

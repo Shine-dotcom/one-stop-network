@@ -75,7 +75,12 @@ public class EvaluationPeriodService {
 
     @Transactional(readOnly = true)
     public List<EvaluationPeriod> listPeriods() {
-        if (access.periodAdmin() || access.reviewer()) return periods.findAll();
+        if (access.periodAdmin() || access.reviewer()) {
+            // 班主任只看到自己绑定班级的周期；其它角色 canAccessClass 恒为 true。
+            return periods.findAll().stream()
+                    .filter(p -> access.canAccessClass(p.getClassName()))
+                    .toList();
+        }
         var student = students.findByUserId(access.current().id())
                 .orElseThrow(() -> BizException.notFound("学生资料"));
         return periods.findAll().stream()
@@ -87,14 +92,15 @@ public class EvaluationPeriodService {
     public List<EvaluationAudit> auditTrail(Long id) {
         access.requirePeriodAdmin();
         if (!periods.existsById(id)) throw BizException.notFound("周期");
+        requirePeriodScope(periods.findById(id).orElseThrow(() -> BizException.notFound("周期")));
         return audits.findByPeriodIdOrderByCreatedAtAsc(id);
     }
 
-    /** 全校统一创建时可选的在册班级（来自学生档案，去重排序）。 */
+    /** 全校统一创建时可选的在册班级（来自学生档案，去重排序）；班主任只返回绑定班级。 */
     @Transactional(readOnly = true)
     public List<String> listClasses() {
         access.requirePeriodAdmin();
-        return students.findAll().stream()
+        List<String> all = students.findAll().stream()
                 .map(EvaluationStudent::getClassName)
                 .filter(java.util.Objects::nonNull)
                 .map(String::trim)
@@ -102,6 +108,7 @@ public class EvaluationPeriodService {
                 .distinct()
                 .sorted()
                 .toList();
+        return access.visibleClasses(all);
     }
 
     /**
@@ -127,6 +134,7 @@ public class EvaluationPeriodService {
         String year = text(in.academicYear(), 32, "学年");
         String className = text(in.className(), 128, "班级");
         String term = term(in.term());
+        access.requireClassAccess(className);
         Instant closeAt = in.closeAt();
         require(closeAt != null, "关闭时间必填");
         require(closeAt.isAfter(Instant.now()), "关闭时间必须晚于当前时间");
@@ -181,6 +189,7 @@ public class EvaluationPeriodService {
     public EvaluationPeriod open(Long id) {
         access.requirePeriodAdmin();
         EvaluationPeriod p = lockedPeriod(id);
+        requirePeriodScope(p);
         if (p.getStatus() == PeriodStatus.OPEN) return p;
         return manualOpen(p, "手动开启");
     }
@@ -189,6 +198,7 @@ public class EvaluationPeriodService {
     public EvaluationPeriod close(Long id) {
         access.requirePeriodAdmin();
         EvaluationPeriod p = lockedPeriod(id);
+        requirePeriodScope(p);
         require(!p.isArchived(), "归档周期不可修改");
         if (p.getStatus() == PeriodStatus.CLOSED) return p;
         PeriodStatus before = p.getStatus();
@@ -210,6 +220,7 @@ public class EvaluationPeriodService {
         require(closeAt != null, "新的关闭时间必填");
         require(closeAt.isAfter(Instant.now()), "新的关闭时间必须晚于当前时间");
         EvaluationPeriod p = lockedPeriod(id);
+        requirePeriodScope(p);
         require(!p.isArchived(), "归档周期不可修改");
         require(p.getStatus() != PeriodStatus.CLOSED, "已关闭周期不可延长");
         if (p.getOpenAt() != null) require(closeAt.isAfter(p.getOpenAt()), "关闭时间必须晚于开放时间");
@@ -230,6 +241,7 @@ public class EvaluationPeriodService {
     public EvaluationPeriod cancelScheduledOpen(Long id) {
         access.requirePeriodAdmin();
         EvaluationPeriod p = lockedPeriod(id);
+        requirePeriodScope(p);
         require(!p.isArchived(), "归档周期不可修改");
         require(p.getStatus() == PeriodStatus.NOT_OPENED, "仅未开启周期可取消预约开启");
         require(p.getOpenAt() != null, "当前没有预约开启任务");
@@ -247,6 +259,7 @@ public class EvaluationPeriodService {
     public EvaluationPeriod archive(Long id) {
         access.requirePeriodAdmin();
         EvaluationPeriod p = lockedPeriod(id);
+        requirePeriodScope(p);
         require(!p.isArchived(), "周期已归档");
         PeriodStatus before = p.getStatus();
         var beforeSnapshot = AuditSnapshots.period(p);
@@ -271,6 +284,7 @@ public class EvaluationPeriodService {
     public EvaluationPeriod unarchive(Long id) {
         access.requirePeriodAdmin();
         EvaluationPeriod p = lockedPeriod(id);
+        requirePeriodScope(p);
         require(p.isArchived(), "周期未归档，无需取消归档");
         var beforeSnapshot = AuditSnapshots.period(p);
         p.setArchived(false);
@@ -482,6 +496,11 @@ public class EvaluationPeriodService {
 
     private EvaluationPeriod lockedPeriod(Long id) {
         return periods.lockById(id).orElseThrow(() -> BizException.notFound("周期"));
+    }
+
+    /** 班主任只能操作绑定班级的周期。 */
+    private void requirePeriodScope(EvaluationPeriod p) {
+        access.requireClassAccess(p.getClassName());
     }
 
     private static String text(String value, int max, String name) {

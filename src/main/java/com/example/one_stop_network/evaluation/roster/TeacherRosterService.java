@@ -59,6 +59,7 @@ public class TeacherRosterService {
     private final TeacherImportRowRepository rows;
     private final TeacherProfileRepository teachers;
     private final UserRepository users;
+    private final TeacherClassBindingRepository classBindings;
     private final StudentImportFileStore fileStore;
     private final EvaluationAccess access;
     private final EvaluationAuditService auditLog;
@@ -71,9 +72,11 @@ public class TeacherRosterService {
 
     public TeacherRosterService(TeacherImportBatchRepository batches, TeacherImportRowRepository rows,
                                 TeacherProfileRepository teachers, UserRepository users,
+                                TeacherClassBindingRepository classBindings,
                                 StudentImportFileStore fileStore, EvaluationAccess access,
                                 EvaluationAuditService auditLog, PasswordEncoder passwordEncoder) {
         this.batches = batches; this.rows = rows; this.teachers = teachers; this.users = users;
+        this.classBindings = classBindings;
         this.fileStore = fileStore; this.access = access; this.auditLog = auditLog;
         this.passwordEncoder = passwordEncoder;
     }
@@ -280,7 +283,9 @@ public class TeacherRosterService {
         // 初始密码由系统下发：首次登录必须修改后才能进入业务页面（服务端同样拦截）。
         user.setMustChangePassword(true);
         user.setDisplayName(row.getName());
-        user.setAuthorities("ROLE_TEACHER");
+        // 教师模板没有独立角色列：职务含“辅导员”即授予辅导员权限，其余为普通老师。
+        // 已有账号的角色不会被重复导入改动，需要升降级请在教师档案里用角色下拉调整。
+        user.setAuthorities(TeacherRole.authoritiesCsv(TeacherRole.fromPosition(row.getPosition())));
         user.setEnabled(true);
         user = users.save(user);
 
@@ -447,7 +452,10 @@ public class TeacherRosterService {
             touched.add(teacher.getId());
             if (row.getAction() == RowAction.NEW) {
                 teachers.delete(teacher);
-                users.findById(teacher.getUserId()).ifPresent(user -> users.delete(user));
+                users.findById(teacher.getUserId()).ifPresent(user -> {
+                    classBindings.deleteByUserId(user.getId());
+                    users.delete(user);
+                });
                 deleted++;
             } else if (row.getAction() == RowAction.UPDATE) {
                 teacher.setName(row.getOldName());

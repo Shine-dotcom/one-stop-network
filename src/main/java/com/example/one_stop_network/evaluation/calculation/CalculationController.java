@@ -93,6 +93,7 @@ public class CalculationController {
     @GetMapping("/tasks")
     public List<Map<String,Object>> taskList(@RequestParam(required=false) String academicYear,@RequestParam(required=false) String classCode) {
         access.requireReviewer();
+        if (academicYear != null && classCode != null) access.requireClassAccess(classCode);
         List<CalculationTask> rows=(academicYear!=null&&classCode!=null)?tasks.findByAcademicYearAndClassCodeOrderByCreatedAtDescIdDesc(academicYear,classCode)
                 :academicYear!=null?tasks.findTop100ByAcademicYearOrderByCreatedAtDescIdDesc(academicYear)
                 :tasks.findTop100ByOrderByCreatedAtDescIdDesc();
@@ -108,6 +109,7 @@ public class CalculationController {
     @GetMapping("/scores")
     public List<ScoreSnapshot> scores(@RequestParam String academicYear,@RequestParam String classCode) {
         access.current();
+        access.requireClassAccess(classCode);
         List<ScoreSnapshot> result=service.results(new CalculationSource.Scope(academicYear,classCode));
         if(access.reviewer()) return result;
         Long own=students.findByUserId(access.current().id()).orElseThrow(()->BizException.forbidden("未绑定学生档案")).getId();
@@ -145,6 +147,7 @@ public class CalculationController {
     @GetMapping(value="/export",produces="text/csv")
     public ResponseEntity<byte[]> export(@RequestParam String academicYear,@RequestParam String classCode) {
         access.requireExport();
+        access.requireClassAccess(classCode);
         var scope=new CalculationSource.Scope(academicYear,classCode);
         List<ScoreSnapshot> result=service.results(scope);
         service.audit("EXPORT_CSV",scope,result.isEmpty()?null:result.get(0).generation,0,"rows="+result.size(),false,access.current().id());
@@ -158,6 +161,7 @@ public class CalculationController {
     @GetMapping("/status")
     public Map<String,Object> status(@RequestParam String academicYear,@RequestParam String classCode) {
         access.requireReviewer();
+        access.requireClassAccess(classCode);
         var scope=new CalculationSource.Scope(academicYear,classCode);
         String scopeKey=CalculationRedis.scopeKey(scope);
         List<CalculationTask> recent=tasks.findByAcademicYearAndClassCodeOrderByCreatedAtDescIdDesc(academicYear,classCode).stream().limit(5).toList();
@@ -174,6 +178,7 @@ public class CalculationController {
     @GetMapping("/revisions")
     public List<ScoreRevision> revisions(@RequestParam String academicYear,@RequestParam String classCode) {
         access.requireReviewer();
+        access.requireClassAccess(classCode);
         return revisions.findTop100ByScopeKeyOrderByCreatedAtDescIdDesc(CalculationRedis.scopeKey(new CalculationSource.Scope(academicYear,classCode)));
     }
 

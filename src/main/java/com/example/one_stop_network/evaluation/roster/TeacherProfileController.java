@@ -66,6 +66,14 @@ public class TeacherProfileController {
         return profileService.toggleActive(id, active, body == null ? null : body.reason());
     }
 
+    /** 调整教师角色（可多选叠加）与班主任绑定班级：同步账号权限并写入审计日志。 */
+    @PutMapping("/{id}/roles")
+    public TeacherProfileService.TeacherView changeRoles(@PathVariable Long id,
+                                                         @RequestBody(required = false) RoleInput body) {
+        if (body == null) throw com.example.one_stop_network.common.exception.BizException.badRequest("角色内容不能为空");
+        return profileService.changeRoles(id, body.roles(), body.classNames(), body.reason());
+    }
+
     /* ---------------- 名单导入 ---------------- */
 
     @GetMapping("/import/template")
@@ -116,6 +124,7 @@ public class TeacherProfileController {
     }
 
     public record ActiveInput(boolean active, String reason) {}
+    public record RoleInput(List<String> roles, List<String> classNames, String reason) {}
     public record ConfirmInput(boolean confirmFullOverwrite, String note) {}
     public record CancelInput(String reason) {}
 }

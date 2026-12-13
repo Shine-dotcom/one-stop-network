@@ -104,17 +104,105 @@ class TeacherProfileServiceTest {
         assertEquals(403, toggleError.getCode());
     }
 
+    @Test void changeRoleGrantsAndRevokesCounselorAuthorityAndWritesAudit() {
+        var harness = new Harness(adminAccess());
+        var teacher = teacher();
+        when(harness.teachers.findById(1L)).thenReturn(Optional.of(teacher));
+        var user = new User();
+        user.setUsername("T2026001");
+        user.setAuthorities("ROLE_TEACHER");
+        user.setEnabled(true);
+        when(harness.users.findById(9L)).thenReturn(Optional.of(user));
+
+        var promoted = harness.service.changeRoles(1L, List.of("COUNSELOR"), null, "转任辅导员");
+
+        assertEquals(List.of("TEACHER","COUNSELOR"), promoted.roles());
+        assertTrue(promoted.roleLabels().contains("辅导员"));
+        assertTrue(user.getAuthorities().contains("ROLE_COUNSELOR"));
+        var audit = harness.capturedAudit();
+        assertEquals(AuditOperation.TEACHER_ROLE_CHANGED, audit.getOperation());
+        assertTrue(audit.getAfterSnapshot().contains("ROLE_COUNSELOR"), audit.getAfterSnapshot());
+
+        var revoked = harness.service.changeRoles(1L, List.of("TEACHER"), null, "不再担任辅导员");
+
+        assertEquals(List.of("TEACHER"), revoked.roles());
+        assertEquals("ROLE_TEACHER", user.getAuthorities());
+    }
+
+    @Test void headTeacherRoleRequiresAndStoresClassBindings() {
+        var harness = new Harness(adminAccess());
+        var teacher = teacher();
+        when(harness.teachers.findById(1L)).thenReturn(Optional.of(teacher));
+        var user = new User();
+        user.setUsername("T2026001");
+        user.setAuthorities("ROLE_TEACHER");
+        user.setEnabled(true);
+        when(harness.users.findById(9L)).thenReturn(Optional.of(user));
+        var unit = new StudentOrgUnit();
+        unit.setClassName("计科2026级1班");
+        when(harness.orgUnits.findAll()).thenReturn(List.of(unit));
+        // 用一个内存列表模拟绑定表：delete 清空、save 追加，view() 再按 userId 读回。
+        var stored = new java.util.ArrayList<TeacherClassBinding>();
+        when(harness.bindings.findByUserIdOrderByClassNameAsc(9L))
+                .thenAnswer(invocation -> List.copyOf(stored));
+        when(harness.bindings.save(any(TeacherClassBinding.class))).thenAnswer(invocation -> {
+            TeacherClassBinding item = invocation.getArgument(0);
+            stored.add(item);
+            return item;
+        });
+        org.mockito.Mockito.doAnswer(invocation -> {
+            stored.clear();
+            return null;
+        }).when(harness.bindings).deleteByUserId(9L);
+
+        var view = harness.service.changeRoles(1L, List.of("HEAD_TEACHER"), List.of("计科2026级1班"), "任命班主任");
+
+        assertTrue(view.roles().contains("HEAD_TEACHER"), view.roles().toString());
+        assertEquals(List.of("计科2026级1班"), view.classNames());
+        assertTrue(user.getAuthorities().contains("ROLE_HEAD_TEACHER"));
+        verify(harness.bindings).save(any(TeacherClassBinding.class));
+
+        var missing = assertThrows(BizException.class,
+                () -> harness.service.changeRoles(1L, List.of("HEAD_TEACHER"), List.of(), "未选班级"));
+        assertTrue(missing.getMessage().contains("至少绑定一个班级"), missing.getMessage());
+    }
+
+    @Test void changeRolePreservesNonTeacherAuthorities() {
+        var harness = new Harness(adminAccess());
+        var teacher = teacher();
+        when(harness.teachers.findById(1L)).thenReturn(Optional.of(teacher));
+        var user = new User();
+        user.setUsername("T2026001");
+        user.setAuthorities("ROLE_ADMIN,ROLE_TEACHER");
+        user.setEnabled(true);
+        when(harness.users.findById(9L)).thenReturn(Optional.of(user));
+
+        harness.service.changeRoles(1L, List.of("COUNSELOR"), null, null);
+
+        assertTrue(user.getAuthorities().contains("ROLE_ADMIN"), user.getAuthorities());
+        assertTrue(user.getAuthorities().contains("ROLE_COUNSELOR"), user.getAuthorities());
+        assertTrue(user.getAuthorities().contains("ROLE_TEACHER"), user.getAuthorities());
+    }
+
+    @Test void counselorCannotChangeTeacherRole() {
+        var harness = new Harness(counselorAccess());
+        var error = assertThrows(BizException.class, () -> harness.service.changeRoles(1L, List.of("COUNSELOR"), null, null));
+        assertEquals(403, error.getCode());
+    }
+
     /* ---------------- harness ---------------- */
 
     private static final class Harness {
         final TeacherProfileRepository teachers = mock(TeacherProfileRepository.class);
         final UserRepository users = mock(UserRepository.class);
         final EvaluationAuditService auditLog = mock(EvaluationAuditService.class);
+        final TeacherClassBindingRepository bindings = mock(TeacherClassBindingRepository.class);
+        final StudentOrgUnitRepository orgUnits = mock(StudentOrgUnitRepository.class);
         final PasswordEncoder encoder = mock(PasswordEncoder.class);
         final TeacherProfileService service;
 
         Harness(EvaluationAccess access) {
-            service = new TeacherProfileService(teachers, users, access, auditLog, encoder);
+            service = new TeacherProfileService(teachers, users, bindings, orgUnits, access, auditLog, encoder);
             when(encoder.encode(anyString())).thenReturn("bcrypt-hash");
             when(users.save(any(User.class))).thenAnswer(invocation -> {
                 User saved = invocation.getArgument(0);
@@ -167,5 +255,10 @@ class TeacherProfileServiceTest {
 
     private static EvaluationAccess studentAccess() {
         return new EvaluationAccess(() -> new CurrentUser(7L, "2026990001", "学生", Set.of("ROLE_STUDENT")));
+    }
+
+    private static EvaluationAccess counselorAccess() {
+        return new EvaluationAccess(() -> new CurrentUser(8L, "T2026001", "王老师",
+                Set.of("ROLE_TEACHER", "ROLE_COUNSELOR")));
     }
 }

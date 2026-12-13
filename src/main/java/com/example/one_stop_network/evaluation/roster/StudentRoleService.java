@@ -122,7 +122,7 @@ public class StudentRoleService {
 
     @Transactional(readOnly = true)
     public List<RoleView> all() {
-        access.requireAdmin();
+        access.requireStudentRoleAdmin();
         Map<Long, StudentRole> byStudent = roles.findAll().stream()
                 .collect(Collectors.toMap(StudentRole::getStudentId, item -> item, (a, b) -> a));
         return students.findAll().stream()
@@ -131,12 +131,12 @@ public class StudentRoleService {
     }
 
     /**
-     * 调整学生角色权限等级：仅辅导员（管理员）与超管可调用。
+     * 调整学生角色权限等级：仅辅导员（管理员/辅导员权限）与超管可调用。
      * 学生本人、普通老师、校领导都不能通过任何接口修改自己的等级。
      */
     @Transactional
     public RoleView update(Long studentId, String roleCode, String remark) {
-        access.requireAdmin();
+        access.requireStudentRoleAdmin();
         EvaluationStudent student = student(studentId);
         StudentRoleLevel target = StudentRoleLevel.parse(roleCode);
         String note = remark == null ? null : remark.strip();
@@ -211,7 +211,7 @@ public class StudentRoleService {
                 ? StudentRoleLevel.STUDENT
                 : StudentRoleLevel.ofLevel(role.getRoleLevel());
         List<String> authorities = role == null ? level.getAuthorities() : split(role.getAuthorities());
-        boolean canEdit = access.admin();
+        boolean canEdit = access.studentRoleAdmin();
         return new RoleView(student.getId(), student.getStudentNumber(),
                 resolveName(student), role == null ? level.getCode() : role.getRoleCode(),
                 role == null ? level.getLabel() : level.getLabel(), level.getLevel(), authorities,

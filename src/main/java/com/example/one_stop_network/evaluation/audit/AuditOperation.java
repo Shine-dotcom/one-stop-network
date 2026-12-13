@@ -13,6 +13,8 @@ public enum AuditOperation {
     REVIEW_INVALID("标记无效", AuditCategory.REVIEW, AuditObjectType.SUBMISSION),
     REVIEW_WITHDRAWN("撤回审核", AuditCategory.REVIEW, AuditObjectType.SUBMISSION),
     REVIEW_RECONSIDERED("复议改判", AuditCategory.REVIEW, AuditObjectType.SUBMISSION),
+    /** 任课老师/班主任把申报材料推送（转办）给辅导员或校领导处理。 */
+    SUBMISSION_PUSHED("推送审核材料", AuditCategory.UPDATE, AuditObjectType.SUBMISSION),
 
     DELETE_SUBMISSION("删除申报", AuditCategory.DELETE, AuditObjectType.SUBMISSION),
     DELETE_MATERIAL("删除材料", AuditCategory.DELETE, AuditObjectType.MATERIAL),
@@ -40,6 +42,8 @@ public enum AuditOperation {
     /** 师生档案的教师部分：新增/编辑/停用/导入，与新增学生档案同等级留痕。 */
     CREATE_TEACHER("新增教师档案", AuditCategory.CREATE, AuditObjectType.TEACHER),
     UPDATE_TEACHER("修改教师档案", AuditCategory.UPDATE, AuditObjectType.TEACHER),
+    /** 教师账号角色（普通老师 / 辅导员）调整：同步账号权限，必须留痕。 */
+    TEACHER_ROLE_CHANGED("修改教师角色", AuditCategory.UPDATE, AuditObjectType.TEACHER),
     TEACHER_DISABLED("停用教师账号", AuditCategory.UPDATE, AuditObjectType.TEACHER),
     TEACHER_IMPORTED("导入教师名单", AuditCategory.CREATE, AuditObjectType.TEACHER_IMPORT),
     TEACHER_ROSTER_REMOVED("名单外移出教师", AuditCategory.UPDATE, AuditObjectType.TEACHER),

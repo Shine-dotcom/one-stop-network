@@ -10,6 +10,14 @@ public enum RoleType {
     SUPER_ADMIN("ROLE_SUPER_ADMIN", "超级管理员"),
     ADMIN("ROLE_ADMIN", "管理员"),
     SCHOOL_LEADER("ROLE_SCHOOL_LEADER", "校领导"),
+    /**
+     * 辅导员：管理员的部分权限（综测成绩导入/周期管理、申报审核、本班申报清单导出、
+     * 学生角色等级调整），不含师生名单导入、跨班导出、审计日志、新闻/问卷/账号管理。
+     * 账号同时保留 ROLE_TEACHER，因此仍可参与普通教师级审核。
+     */
+    COUNSELOR("ROLE_COUNSELOR", "辅导员"),
+    /** 班主任：只对本人绑定班级有成绩导入、周期管理、申报审核与导出权限。 */
+    HEAD_TEACHER("ROLE_HEAD_TEACHER", "班主任"),
     TEACHER("ROLE_TEACHER", "普通老师"),
     /**
      * 学生基础身份：只要开通学生账号就拥有 ROLE_STUDENT，标签是“普通学生”。

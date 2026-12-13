@@ -45,7 +45,14 @@ public class SecurityContextCurrentUserResolver implements CurrentUserResolver {
         }
         User user = userRepository.findByUsername(account).orElse(null);
         if (user != null) {
-            return new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), authorities);
+            // 权限以用户表为准：调整教师角色（普通老师 ↔ 辅导员）后无需重新登录即可生效，
+            // 也与 /api/auth/me 返回的 authorities 保持一致。
+            Set<String> dbAuthorities = user.getAuthorities() == null ? Set.of()
+                    : Arrays.stream(user.getAuthorities().split(","))
+                            .map(String::strip)
+                            .filter(item -> !item.isEmpty())
+                            .collect(Collectors.toSet());
+            return new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), dbAuthorities);
         }
         // 兜底：账号不在用户表中（例如后续接入其它认证源）
         return new CurrentUser(null, account, account, authorities);

@@ -123,8 +123,10 @@ public class EvaluationSubmissionExportService {
                 selectedPeriod == null ? null : selectedPeriod.getClassName());
         if (academicYear == null) throw BizException.badRequest("请指定导出学年");
         if (className == null && !access.exportWholeYearAllowed()) {
-            throw BizException.badRequest("辅导员仅可导出本班清单，请指定班级");
+            throw BizException.badRequest("辅导员/班主任仅可导出本班清单，请指定班级");
         }
+        // 班主任只能导出绑定班级；其它角色 requireClassAccess 恒通过。
+        if (className != null) access.requireClassAccess(className);
 
         List<EvaluationPeriod> scopes = className == null
                 ? periods.findByAcademicYearOrderByClassNameAsc(academicYear)
@@ -348,6 +350,8 @@ public class EvaluationSubmissionExportService {
         if (user.hasRole(RoleType.SUPER_ADMIN)) return "SUPER_ADMIN";
         if (user.hasRole(RoleType.SCHOOL_LEADER)) return "SCHOOL_LEADER";
         if (user.hasRole(RoleType.ADMIN)) return "ADMIN";
+        if (user.hasRole(RoleType.COUNSELOR)) return "COUNSELOR";
+        if (user.hasRole(RoleType.HEAD_TEACHER)) return "HEAD_TEACHER";
         if (user.hasRole(RoleType.TEACHER)) return "TEACHER";
         return "STUDENT";
     }
@@ -356,7 +360,9 @@ public class EvaluationSubmissionExportService {
         return switch (role) {
             case "SUPER_ADMIN" -> "超级管理员";
             case "SCHOOL_LEADER" -> "校领导";
-            case "ADMIN" -> "辅导员/管理员";
+            case "ADMIN" -> "管理员";
+            case "COUNSELOR" -> "辅导员";
+            case "HEAD_TEACHER" -> "班主任";
             case "TEACHER" -> "审核老师";
             default -> "学生";
         };
