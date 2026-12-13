@@ -38,7 +38,8 @@ public class WatermarkStyleService {
 
     @Transactional
     public WatermarkStyle update(Input in) {
-        access.requirePeriodAdmin();
+        // 水印样式属于管理员配置项，辅导员不在授权范围内（见 EvaluationAccess）。
+        access.requireAdmin();
         if (in == null) throw BizException.badRequest("缺少水印样式参数");
         WatermarkStyle style = repository.findById(WatermarkStyle.SINGLETON_ID).orElseGet(WatermarkStyle::new);
         var before = AuditSnapshots.watermarkStyle(style);
@@ -63,7 +64,7 @@ public class WatermarkStyleService {
 
     @Transactional(readOnly = true)
     public WatermarkStyle viewForAdmin() {
-        access.requirePeriodAdmin();
+        access.requireAdmin();
         return repository.findById(WatermarkStyle.SINGLETON_ID).orElseGet(WatermarkStyle::new);
     }
 
