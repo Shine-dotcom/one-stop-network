@@ -45,6 +45,19 @@ public class EvaluationSubmission {
     @Column(length = 1000)
     private String deleteReason;
 
+    /**
+     * 推送审核：任课老师/班主任/辅导员可把材料转给辅导员或校领导处理。
+     * 取值 COUNSELOR / SCHOOL_LEADER；为空表示未推送。
+     */
+    @Column(length = 32)
+    private String pushedTo;
+    private Long pushedBy;
+    @Column(length = 64)
+    private String pushedByName;
+    private Instant pushedAt;
+    @Column(length = 500)
+    private String pushReason;
+
     /** 最近一次审核人姓名，仅用于展示，不落库。 */
     @Transient
     private String reviewerName;
@@ -86,6 +99,16 @@ public class EvaluationSubmission {
     public void setDeletedBy(Long deletedBy) { this.deletedBy = deletedBy; }
     public String getDeleteReason() { return deleteReason; }
     public void setDeleteReason(String deleteReason) { this.deleteReason = deleteReason; }
+    public String getPushedTo() { return pushedTo; }
+    public void setPushedTo(String pushedTo) { this.pushedTo = pushedTo; }
+    public Long getPushedBy() { return pushedBy; }
+    public void setPushedBy(Long pushedBy) { this.pushedBy = pushedBy; }
+    public String getPushedByName() { return pushedByName; }
+    public void setPushedByName(String pushedByName) { this.pushedByName = pushedByName; }
+    public Instant getPushedAt() { return pushedAt; }
+    public void setPushedAt(Instant pushedAt) { this.pushedAt = pushedAt; }
+    public String getPushReason() { return pushReason; }
+    public void setPushReason(String pushReason) { this.pushReason = pushReason; }
     public String getReviewerName() { return reviewerName; }
     public void setReviewerName(String reviewerName) { this.reviewerName = reviewerName; }
 }

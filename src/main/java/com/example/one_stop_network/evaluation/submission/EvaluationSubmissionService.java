@@ -221,12 +221,19 @@ public class EvaluationSubmissionService {
 
     @Transactional(readOnly=true)
     public List<EvaluationSubmission> listSubmissions(Long periodId) {
-        period(periodId);
+        EvaluationPeriod p = period(periodId);
+        // 班主任只能看自己绑定班级的周期；校领导只保留被推送给校领导的申报。
+        access.requireClassAccess(p.getClassName());
         List<EvaluationSubmission> rows;
         if(access.reviewer()) rows = submissions.findActiveByPeriodId(periodId);
         else {
             var s=students.findByUserId(access.current().id()).orElseThrow(()->BizException.notFound("学生资料"));
             rows = submissions.findActiveByPeriodIdAndStudentId(periodId,s.getId());
+        }
+        if (access.reviewer() && access.seesOnlyPushedSubmissions()) {
+            rows = rows.stream()
+                    .filter(row -> EvaluationAccess.PushTarget.SCHOOL_LEADER.name().equals(row.getPushedTo()))
+                    .toList();
         }
         fillReviewerNames(rows);
         return rows;
@@ -246,7 +253,7 @@ public class EvaluationSubmissionService {
     /** 审核人开始审核：待审核 → 审核中，记录流转与操作人；不改变计分。 */
     public EvaluationSubmission startReview(Long id) {
         access.requireReviewer();
-        var row=submission(id); requireNotSelfReview(row);
+        var row=submission(id); requireClassScope(row); requireNotSelfReview(row);
         writable(lockedPeriod(row.getPeriodId()),student(row.getStudentId()),false);
         if (row.getStatus() == ReviewStatus.IN_REVIEW) return withReviewerName(row);
         require(row.getStatus() == ReviewStatus.PENDING, "仅待审核申报可以开始审核");
@@ -271,10 +278,58 @@ public class EvaluationSubmissionService {
         return doReview(id, in);
     }
 
+    /**
+     * 推送审核材料：任课老师可以自己审核，也可以把材料转给辅导员或校领导处理。
+     *
+     * <p>推送只改“待办归属”与留痕，不改变申报状态与分数；重复推送以最后一次为准。
+     * 校领导的申报列表只展示推送给校领导的条目，避免全校待办压垮校领导。</p>
+     */
+    public EvaluationSubmission pushTo(Long id, String target, String reason) {
+        EvaluationAccess.PushTarget pushTarget = parsePushTarget(target);
+        access.requirePushTarget(pushTarget);
+        var row = submission(id);
+        requireClassScope(row);
+        var u = access.current();
+        var before = AuditSnapshots.submission(row);
+        row.setPushedTo(pushTarget.name());
+        row.setPushedBy(u.id());
+        row.setPushedByName(actorName());
+        row.setPushedAt(Instant.now());
+        row.setPushReason(reason == null || reason.isBlank() ? null : text(reason, 500, "推送说明"));
+        row.setUpdatedAt(Instant.now());
+        submissions.save(row);
+        var after = AuditSnapshots.submission(row);
+        auditLog.record(AuditEntry.of(AuditOperation.SUBMISSION_PUSHED)
+                .object(AuditObjectType.SUBMISSION, row.getId()).submission(row.getId())
+                .student(row.getStudentId()).period(row.getPeriodId())
+                .before(AuditSnapshots.json(before)).after(AuditSnapshots.json(after))
+                .changes(AuditSnapshots.diff(before, after))
+                .reason("推送审核材料给" + (pushTarget == EvaluationAccess.PushTarget.SCHOOL_LEADER ? "校领导" : "辅导员"))
+                .remark(row.getPushReason()));
+        log(row.getId(), row.getStudentId(), row.getPeriodId(), "PUSHED",
+                "推送给" + pushTarget.name() + "；说明=" + (row.getPushReason() == null ? "无" : row.getPushReason()));
+        return withReviewerName(row);
+    }
+
+    private static EvaluationAccess.PushTarget parsePushTarget(String target) {
+        if (target == null || target.isBlank()) return null;
+        try {
+            return EvaluationAccess.PushTarget.valueOf(target.strip().toUpperCase());
+        } catch (IllegalArgumentException ex) {
+            throw BizException.badRequest("推送对象仅支持 COUNSELOR（辅导员）或 SCHOOL_LEADER（校领导）");
+        }
+    }
+
+    /** 班主任只能审核/推送自己绑定班级的申报。 */
+    private void requireClassScope(EvaluationSubmission row) {
+        access.requireClassAccess(student(row.getStudentId()).getClassName());
+    }
+
     /** 审核人撤回自己发起的审核：审核中 → 待审核，不删除任何历史。 */
     public EvaluationSubmission withdrawReview(Long id, String reason) {
         access.requireReviewer();
         var row = submission(id);
+        requireClassScope(row);
         writable(lockedPeriod(row.getPeriodId()), student(row.getStudentId()), false);
         require(row.getStatus() == ReviewStatus.IN_REVIEW, "仅审核中的申报可以撤回审核");
         String why = defaultReason(reason, "审核人撤回审核，退回待审核");
@@ -300,7 +355,7 @@ public class EvaluationSubmissionService {
      * 批量调用方通过 REQUIRES_NEW 事务模板隔离每条结果，失败条目不会回滚其他条目。
      */
     private EvaluationSubmission doReview(Long id, ReviewInput in) {
-        var row=submission(id); requireNotSelfReview(row);
+        var row=submission(id); requireClassScope(row); requireNotSelfReview(row);
         writable(lockedPeriod(row.getPeriodId()),student(row.getStudentId()),false);
         var from=row.getStatus();
         var before=AuditSnapshots.submission(row);
@@ -710,6 +765,9 @@ public class EvaluationSubmissionService {
      */
     private void resetReview(EvaluationSubmission row) {
         row.setStatus(ReviewStatus.PENDING);row.setApprovedScore(null);row.setDuplicateOfId(null);
+        // 内容变更后旧的推送作废：新的材料需要重新推送，避免校领导看到过期材料。
+        row.setPushedTo(null);row.setPushedBy(null);row.setPushedByName(null);
+        row.setPushedAt(null);row.setPushReason(null);
         row.setUpdatedAt(Instant.now());
     }
 

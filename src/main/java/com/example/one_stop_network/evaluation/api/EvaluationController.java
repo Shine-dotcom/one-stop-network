@@ -64,6 +64,13 @@ public class EvaluationController {
         return service.withdrawReview(id, body == null ? null : body.get("reason"));
     }
     @PutMapping("/submissions/{id}/review") public EvaluationSubmission review(@PathVariable Long id,@RequestBody ReviewInput input) { return service.review(id,input); }
+    /** 任课老师/班主任把材料推送（转办）给辅导员或校领导：body {"target":"COUNSELOR|SCHOOL_LEADER","reason":"..."}。 */
+    @PostMapping("/submissions/{id}/push")
+    public EvaluationSubmission push(@PathVariable Long id,
+            @RequestBody(required = false) Map<String, String> body) {
+        return service.pushTo(id, body == null ? null : body.get("target"),
+                body == null ? null : body.get("reason"));
+    }
     @PostMapping("/submissions/batch-review") public BatchReviewResult batch(@RequestBody BatchReviewInput input) { return service.batchReview(input); }
     /** 删除申报为软删除：reason 必填，内容、材料与审计历史物理保留。 */
     @DeleteMapping("/submissions/{id}") public void delete(@PathVariable Long id,@RequestParam String reason) { service.delete(id,reason); }
