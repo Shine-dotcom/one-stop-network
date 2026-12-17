@@ -144,4 +144,44 @@ class GradeImportPersistenceTest {
                 () -> service.manual(request));
         assertTrue(error.getMessage().contains("至少录入一条成绩"));
     }
+
+    @Test void duplicateImportContentInSameScopeAndTermIsRejected() {
+        String suffix = UUID.randomUUID().toString();
+        var user = new User();
+        user.setUsername("grade-dup-" + suffix);
+        user.setPassword("test-only");
+        user.setDisplayName("查重测试");
+        user.setAuthorities("ROLE_ADMIN");
+        user = users.saveAndFlush(user);
+        when(currentUser.requireCurrentUser()).thenReturn(
+                new CurrentUser(user.getId(), user.getUsername(), user.getDisplayName(), Set.of("ROLE_ADMIN")));
+        String className = "D-" + suffix;
+        var student = submissions.saveStudent(null, new StudentInput(user.getId(), "D-" + suffix, className, false));
+        String number = student.getStudentNumber();
+
+        var request = new ManualGradeRequest("2026-2027", className, "第一学期", List.of(
+                new ManualGradeRequest.Row(number, "查重测试", "C1", "高等数学", "4", "90", ""),
+                new ManualGradeRequest.Row(number, "查重测试", "C2", "大学英语", "3", "优秀", "")
+        ));
+        var first = service.manual(request);
+        assertEquals("PARSED", first.importView().status().name());
+
+        // 内容完全相同（含 优秀 与 95.00 视为同一成绩）→ 拒绝，不再产生新批次
+        var duplicateRequest = new ManualGradeRequest("2026-2027", className, "第一学期", List.of(
+                new ManualGradeRequest.Row(number, "查重测试", "C1", "高等数学", "4", "90", ""),
+                new ManualGradeRequest.Row(number, "查重测试", "C2", "大学英语", "3", "95", "")
+        ));
+        var duplicate = assertThrows(com.example.one_stop_network.common.exception.BizException.class,
+                () -> service.manual(duplicateRequest));
+        assertTrue(duplicate.getMessage().contains("内容完全相同"));
+        assertTrue(duplicate.getMessage().contains("#" + first.importView().id()));
+
+        // 内容有更正（成绩变化）仍然允许，作为新的版本批次
+        var corrected = new ManualGradeRequest("2026-2027", className, "第一学期", List.of(
+                new ManualGradeRequest.Row(number, "查重测试", "C1", "高等数学", "4", "95", ""),
+                new ManualGradeRequest.Row(number, "查重测试", "C2", "大学英语", "3", "优秀", "")
+        ));
+        var second = service.manual(corrected);
+        assertNotEquals(first.importView().id(), second.importView().id());
+    }
 }

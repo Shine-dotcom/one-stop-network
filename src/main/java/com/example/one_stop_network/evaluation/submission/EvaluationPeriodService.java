@@ -201,7 +201,6 @@ public class EvaluationPeriodService {
         requirePeriodScope(p);
         require(!p.isArchived(), "归档周期不可修改");
         if (p.getStatus() == PeriodStatus.CLOSED) return p;
-        PeriodStatus before = p.getStatus();
         String beforeDetail = describe(p);
         var beforeSnapshot = AuditSnapshots.period(p);
         p.setStatus(PeriodStatus.CLOSED);
@@ -210,7 +209,8 @@ public class EvaluationPeriodService {
         writeAudit(null, id, "PERIOD_CLOSED", "手动关闭 " + beforeDetail + " -> " + describe(p));
         writeStructured(AuditOperation.UPDATE_PERIOD, p, beforeSnapshot, "管理员手动关闭申报周期",
                 "手动关闭 " + beforeDetail + " -> " + describe(p), false);
-        if (before == PeriodStatus.OPEN) publishClosed(p);
+        // 无论关闭前是未开启还是申报中，关闭后都触发一次全量计算（未开启即关闭时按现有数据出分）。
+        publishClosed(p);
         return p;
     }
 
@@ -314,7 +314,7 @@ public class EvaluationPeriodService {
             if (p == null || p.isArchived() || p.getStatus() != PeriodStatus.NOT_OPENED
                     || p.getOpenAt() == null || p.getOpenAt().isAfter(now)) continue;
             if (p.getCloseAt() != null && !now.isBefore(p.getCloseAt())) {
-                // 应用停机跨过整个申报窗口：直接落为已关闭，不触发无意义计算。
+                // 应用停机跨过整个申报窗口：直接落为已关闭，关闭后同样自动开始全量计算。
                 var beforeSnapshot = AuditSnapshots.period(p);
                 p.setStatus(PeriodStatus.CLOSED);
                 p.setClosedAt(now);
@@ -322,6 +322,7 @@ public class EvaluationPeriodService {
                 writeAudit(null, p.getId(), "PERIOD_AUTO_CLOSED", "应用恢复时已错过申报窗口 " + describe(p));
                 writeStructured(AuditOperation.UPDATE_PERIOD, p, beforeSnapshot,
                         "应用恢复时已错过申报窗口，系统自动关闭", describe(p), true);
+                publishClosed(p);
                 continue;
             }
             var beforeSnapshot = AuditSnapshots.period(p);

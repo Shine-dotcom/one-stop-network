@@ -22,8 +22,13 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -113,9 +118,8 @@ public class GradeImportService {
         String normalizedTerm = term(term);
         require(!students.findByClassName(clazz).isEmpty(), "该班级暂无学生档案，请先维护学生档案");
         String filename = requireXlsx(file);
-        GradeSheetParser.ParsedSheet sheet = readSheet(file);
-        if (sheet.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
-            throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩列");
+        GradeSheetParser.ParsedSheet sheet = validateStudents(readSheet(file), clazz);
+        ensureImportable(sheet);
         return persist(year, clazz, normalizedTerm, filename, sheet, "辅导员导入班级成绩文件");
     }
 
@@ -141,8 +145,8 @@ public class GradeImportService {
         } catch (Exception ex) {
             throw BizException.badRequest("解析手动录入的成绩失败：" + ex.getMessage());
         }
-        if (parsed.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
-            throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩");
+        parsed = validateStudents(parsed, clazz);
+        ensureImportable(parsed);
         int dataRows = parsed.totalRows();
         return persist(year, clazz, normalizedTerm, "手动录入（" + dataRows + " 行）", parsed,
                 "辅导员在网页端手动录入班级成绩");
@@ -183,6 +187,7 @@ public class GradeImportService {
     /** 批次、课程行、学生汇总与审计的统一落库入口：文件导入与手动录入完全复用。 */
     private Detail persist(String year, String clazz, String term, String filename,
                            GradeSheetParser.ParsedSheet sheet, String auditReason) {
+        rejectDuplicate(year, clazz, term, sheet);
         EvaluationGradeImport batch = new EvaluationGradeImport();
         batch.setAcademicYear(year);
         batch.setClassName(clazz);
@@ -237,6 +242,66 @@ public class GradeImportService {
     }
 
     /**
+     * 导入记录查重：同一学年 + 班级 + 学期下，若已存在未删除且内容完全相同的批次
+     * （包括待确认与已确认），直接拒绝，避免同批成绩被反复导入产生重复记录。
+     *
+     * <p>只按“纳入统计的课程行”比较（学号、课程代码、课程、学分、折算后成绩），
+     * 与文件名、行顺序无关；内容有更正的重新导入仍然允许，作为新的版本批次。</p>
+     */
+    private void rejectDuplicate(String year, String clazz, String term, GradeSheetParser.ParsedSheet sheet) {
+        String incoming = fingerprintParsed(sheet.rows());
+        for (EvaluationGradeImport existing : imports.findActiveByScope(year, clazz)) {
+            if (!term.equals(existing.getTerm())) continue;
+            if (existing.getStatus() == GradeImportStatus.FAILED) continue;
+            List<EvaluationCourseGrade> stored = courseGrades.findByImportIdOrderByRowNumberAsc(existing.getId());
+            if (!incoming.equals(fingerprintStored(stored))) continue;
+            String status = existing.getStatus() == GradeImportStatus.CONFIRMED ? "已确认" : "待确认";
+            throw BizException.conflict("该学年、班级、学期已存在内容完全相同的成绩批次 #" + existing.getId()
+                    + "（" + status + "），不能重复导入；如成绩有更正，请修改文件内容后重新导入");
+        }
+    }
+
+    private static String fingerprintParsed(List<GradeSheetParser.ParsedRow> rows) {
+        List<String> lines = new ArrayList<>();
+        for (GradeSheetParser.ParsedRow row : rows) {
+            if (row.included()) lines.add(rowKey(row.studentNumber(), row.courseCode(), row.courseName(),
+                    row.credit(), row.score()));
+        }
+        return digest(lines);
+    }
+
+    private static String fingerprintStored(List<EvaluationCourseGrade> rows) {
+        List<String> lines = new ArrayList<>();
+        for (EvaluationCourseGrade row : rows) {
+            if (row.isIncluded()) lines.add(rowKey(row.getStudentNumber(), row.getCourseCode(), row.getCourseName(),
+                    row.getCredit(), row.getScore()));
+        }
+        return digest(lines);
+    }
+
+    /** 一行成绩的规范键：数值去掉多余小数位，保证 4 与 4.00、优秀与 95.00 视为同一成绩。 */
+    private static String rowKey(String studentNumber, String courseCode, String courseName,
+                                 BigDecimal credit, BigDecimal score) {
+        return String.join("\u0001",
+                clean(studentNumber, 64), clean(courseCode, 64), clean(courseName, 255),
+                number(credit), number(score));
+    }
+
+    private static String number(BigDecimal value) {
+        return value == null ? "" : value.stripTrailingZeros().toPlainString();
+    }
+
+    private static String digest(List<String> lines) {
+        Collections.sort(lines);
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(String.join("\n", lines).getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 不可用", ex);
+        }
+    }
+
+    /**
      * 只做综测换算预览，不写批次与成绩表：用于上传教务系统成绩单后先核对结果，
      * 也便于在尚未维护学生档案时试算。班级可空，为空时仅按学号匹配档案。
      */
@@ -245,10 +310,10 @@ public class GradeImportService {
         access.requirePeriodAdmin();
         requireXlsx(file);
         GradeSheetParser.ParsedSheet sheet = readSheet(file);
-        if (sheet.rows().stream().noneMatch(GradeSheetParser.ParsedRow::included))
-            throw BizException.badRequest("未解析到有效成绩行，请检查学号、课程、学分和成绩列");
         String clazz = className == null || className.isBlank() ? null : className.trim();
         if (clazz != null) access.requireClassAccess(clazz);
+        if (clazz != null) sheet = validateStudents(sheet, clazz);
+        ensureImportable(sheet);
         Map<String, Aggregate> aggregates = aggregate(sheet.rows(), clazz);
         List<StudentGradeView> students = aggregates.values().stream().map(Aggregate::toView).toList();
         List<CourseGradeView> errors = sheet.rows().stream()
@@ -347,16 +412,65 @@ public class GradeImportService {
         String clazz = text(className, 128, "班级");
         access.requireClassAccess(clazz);
         String normalizedTerm = term(term);
-        var latest = imports.findActiveLatest(year, clazz, normalizedTerm, GradeImportStatus.CONFIRMED,
-                org.springframework.data.domain.PageRequest.of(0, 1)).stream().findFirst();
-        if (latest.isEmpty()) return new Precheck(false, null, "NONE", 0, null);
-        List<EvaluationStudentGrade> summaries = studentGrades.findByImportIdOrderByStudentNumberAsc(latest.get().getId());
+        List<EvaluationGradeImport> batches = confirmedBatches(year, clazz, normalizedTerm);
+        if (batches.isEmpty()) return new Precheck(false, null, "NONE", 0, null);
+        // 同一学生取最新已确认批次中的成绩，实现“重复学号 = 覆盖更新”，其他学生保留。
+        Map<Long, EvaluationStudentGrade> latestByStudent = new LinkedHashMap<>();
+        for (EvaluationGradeImport batch : batches) {
+            for (EvaluationStudentGrade grade : studentGrades.findByImportIdOrderByStudentNumberAsc(batch.getId())) {
+                if (grade.getMatchedStudentId() != null) latestByStudent.putIfAbsent(grade.getMatchedStudentId(), grade);
+            }
+        }
+        List<EvaluationStudentGrade> summaries = new ArrayList<>(latestByStudent.values());
         BigDecimal average = summaries.isEmpty() ? null : summaries.stream()
                 .map(EvaluationStudentGrade::getWeightedGpa)
                 .filter(java.util.Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .divide(BigDecimal.valueOf(summaries.size()), 4, RoundingMode.HALF_UP);
-        return new Precheck(true, latest.get().getId(), latest.get().getStatus().name(), summaries.size(), average);
+        return new Precheck(true, batches.get(0).getId(), batches.get(0).getStatus().name(), summaries.size(), average);
+    }
+
+    /** 已确认批次（按上传时间倒序）：优先本学期，其次全学年，最后任意学期作为兜底。 */
+    private List<EvaluationGradeImport> confirmedBatches(String year, String clazz, String term) {
+        List<EvaluationGradeImport> rows = imports.findActiveAllByTermAndStatus(
+                year, clazz, term, GradeImportStatus.CONFIRMED);
+        if (rows.isEmpty() && term != null && !"全学年".equals(term))
+            rows = imports.findActiveAllByTermAndStatus(year, clazz, "全学年", GradeImportStatus.CONFIRMED);
+        if (rows.isEmpty())
+            rows = imports.findActiveByScope(year, clazz).stream()
+                    .filter(item -> item.getStatus() == GradeImportStatus.CONFIRMED)
+                    .toList();
+        return rows;
+    }
+
+    /**
+     * 按所选班级的学生档案校验学号：学号为空或不在该班档案中的成绩行标记为问题行
+     * （保留原行号与错误原因，供前端逐行展示），其余行照常参与导入。
+     */
+    private GradeSheetParser.ParsedSheet validateStudents(GradeSheetParser.ParsedSheet sheet, String className) {
+        java.util.Set<String> roster = new java.util.HashSet<>();
+        for (EvaluationStudent student : students.findByClassName(className)) {
+            if (student.getStudentNumber() != null) roster.add(student.getStudentNumber().trim());
+        }
+        List<GradeSheetParser.ParsedRow> rows = new ArrayList<>();
+        for (GradeSheetParser.ParsedRow row : sheet.rows()) {
+            if (!row.included() || roster.contains(row.studentNumber() == null ? "" : row.studentNumber().trim())) {
+                rows.add(row);
+                continue;
+            }
+            String number = row.studentNumber() == null ? "" : row.studentNumber().trim();
+            rows.add(new GradeSheetParser.ParsedRow(row.rowNumber(), row.studentNumber(), row.studentName(),
+                    row.courseCode(), row.courseName(), row.credit(), row.score(), row.rawScore(), row.note(),
+                    null, false, "学号不在该班级学生档案中：" + number));
+        }
+        return new GradeSheetParser.ParsedSheet(sheet.totalRows(), rows);
+    }
+
+    /** 至少要有 1 行有效成绩才允许生成批次；全部无效时把问题行号与原因一并返回。 */
+    private static void ensureImportable(GradeSheetParser.ParsedSheet sheet) {
+        if (sheet.rows().stream().anyMatch(GradeSheetParser.ParsedRow::included)) return;
+        String summary = errorSummary(sheet.rows()).replace('\n', '；');
+        throw BizException.badRequest("没有可导入的有效成绩行" + (summary.isBlank() ? "" : "：" + summary));
     }
 
     private Map<String, Aggregate> aggregate(List<GradeSheetParser.ParsedRow> rows, String className) {

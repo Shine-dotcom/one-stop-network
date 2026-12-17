@@ -13,7 +13,8 @@ import java.util.*;
 
 /**
  * 触发入口只入队任务，不再同步计算：
- * - PERIOD_CLOSED：缓冲期后全量计算，入队前做完整性校验（待审/退回残留按策略阻断或继续）。
+ * - PERIOD_CLOSED：关闭后立即全量计算（默认缓冲 0 分钟），入队前做完整性校验（待审/退回残留按策略阻断或继续，
+ *   默认继续以保证“一关闭就开始计算”）。
  * - STUDENT_CHANGED：复议/审核变更驱动的学生局部重算（重排名次+对照记录）。
  * - nightly：每日低峰窗口对前一自然日审核变更学生做增量预览（不刷名次）。
  */
@@ -27,8 +28,8 @@ public class CalculationTriggers {
     private final String pendingPolicy;
     public CalculationTriggers(CalculationTaskService tasks,SubmissionCalculationSource source,
                                @Value("${evaluation.calculation.zone:Asia/Shanghai}") String zone,
-                               @Value("${evaluation.calculation.close-buffer-minutes:20}") long closeBufferMinutes,
-                               @Value("${evaluation.calculation.pending-policy:block}") String pendingPolicy) {
+                               @Value("${evaluation.calculation.close-buffer-minutes:0}") long closeBufferMinutes,
+                               @Value("${evaluation.calculation.pending-policy:continue}") String pendingPolicy) {
         this.tasks=tasks;this.source=source;this.zone=ZoneId.of(zone);
         this.closeBufferMinutes=Math.max(0,closeBufferMinutes);this.pendingPolicy=pendingPolicy;
     }
@@ -43,8 +44,11 @@ public class CalculationTriggers {
                     tasks.enqueueBlocked(scope,CalculationTask.Granularity.CLASS,
                             "通道关闭完整性校验未通过：待审/退回记录 "+pending+" 条，请催办审核后手动重试任务");
                 } else {
+                    String closeReason = closeBufferMinutes > 0
+                            ? "申报通道关闭全量计算（缓冲" + closeBufferMinutes + "分钟）"
+                            : "申报通道关闭立即全量计算";
                     tasks.enqueue(scope,CalculationTask.Type.FULL,null,CalculationTask.Granularity.CLASS,
-                            "申报通道关闭全量计算（缓冲"+closeBufferMinutes+"分钟）",null,
+                            closeReason,null,
                             Instant.now().plus(Duration.ofMinutes(closeBufferMinutes)),false);
                 }
             } else {

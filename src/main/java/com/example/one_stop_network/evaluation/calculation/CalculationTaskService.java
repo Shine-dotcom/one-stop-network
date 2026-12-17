@@ -41,7 +41,7 @@ public class CalculationTaskService {
                                   @Value("${evaluation.calculation.max-attempts:3}") long maxAttempts,
                                   @Value("${evaluation.calculation.retry-base-delay-ms:30000}") long retryBaseDelayMs,
                                   @Value("${evaluation.calculation.dispatch-scan-ms:20000}") long dispatchScanMs,
-                                  @Value("${evaluation.calculation.pending-policy:block}") String pendingPolicy) {
+                                  @Value("${evaluation.calculation.pending-policy:continue}") String pendingPolicy) {
         this.tasks=tasks;this.service=service;this.source=source;this.rabbit=rabbit;this.executor=executor;
         this.claimTx=new TransactionTemplate(manager);
         this.maxAttempts=Math.max(1,maxAttempts);

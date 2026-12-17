@@ -7,7 +7,6 @@ import com.example.one_stop_network.evaluation.grade.domain.GradeImportStatus;
 import com.example.one_stop_network.evaluation.grade.repository.EvaluationGradeImportRepository;
 import com.example.one_stop_network.evaluation.grade.repository.EvaluationStudentGradeRepository;
 import com.example.one_stop_network.evaluation.repository.*;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -66,23 +65,26 @@ public class SubmissionCalculationSource implements CalculationSource {
         List<EvaluationPeriod> matches=periodsFor(scope);
         if(matches.isEmpty()) return Map.of();
         String term=matches.get(0).getTerm();
-        Optional<EvaluationGradeImport> latest=confirmedImport(scope,term);
-        if(latest.isEmpty()) return Map.of();
+        List<EvaluationGradeImport> batches=confirmedImports(scope,term);
+        if(batches.isEmpty()) return Map.of();
         Map<Long,BigDecimal> result=new HashMap<>();
-        for(EvaluationStudentGrade grade:studentGrades.findByImportIdOrderByStudentNumberAsc(latest.get().getId())) {
-            if(grade.getMatchedStudentId()!=null && grade.getAcademicScore()!=null)
-                result.put(grade.getMatchedStudentId(),grade.getAcademicScore());
+        // 批次按上传时间倒序：同一学生只取最新已确认批次（覆盖更新），其他学生保留各自最新成绩。
+        for(EvaluationGradeImport batch:batches) {
+            for(EvaluationStudentGrade grade:studentGrades.findByImportIdOrderByStudentNumberAsc(batch.getId())) {
+                if(grade.getMatchedStudentId()!=null && grade.getAcademicScore()!=null)
+                    result.putIfAbsent(grade.getMatchedStudentId(),grade.getAcademicScore());
+            }
         }
         return result;
     }
-    private Optional<EvaluationGradeImport> confirmedImport(Scope scope,String term) {
-        var firstPage=PageRequest.of(0,1);
-        List<EvaluationGradeImport> rows=gradeImports.findActiveLatest(scope.academicYear(),scope.classCode(),term,GradeImportStatus.CONFIRMED,firstPage);
+    private List<EvaluationGradeImport> confirmedImports(Scope scope,String term) {
+        List<EvaluationGradeImport> rows=gradeImports.findActiveAllByTermAndStatus(scope.academicYear(),scope.classCode(),term,GradeImportStatus.CONFIRMED);
         if(rows.isEmpty() && term!=null && !"全学年".equals(term))
-            rows=gradeImports.findActiveLatest(scope.academicYear(),scope.classCode(),"全学年",GradeImportStatus.CONFIRMED,firstPage);
+            rows=gradeImports.findActiveAllByTermAndStatus(scope.academicYear(),scope.classCode(),"全学年",GradeImportStatus.CONFIRMED);
         if(rows.isEmpty())
-            rows=gradeImports.findActiveByScope(scope.academicYear(),scope.classCode());
-        return rows.stream().filter(g->g.getStatus()==GradeImportStatus.CONFIRMED).findFirst();
+            rows=gradeImports.findActiveByScope(scope.academicYear(),scope.classCode()).stream()
+                    .filter(g->g.getStatus()==GradeImportStatus.CONFIRMED).toList();
+        return rows;
     }
     @Override public Set<ChangedStudent> changedStudents(Instant start,Instant end) {
         Set<ChangedStudent> result=new HashSet<>();

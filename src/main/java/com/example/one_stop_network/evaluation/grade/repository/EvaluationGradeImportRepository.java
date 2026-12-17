@@ -31,6 +31,18 @@ public interface EvaluationGradeImportRepository extends JpaRepository<Evaluatio
                                                  @Param("status") GradeImportStatus status,
                                                  Pageable pageable);
 
+    /**
+     * 同一学年、班级、学期、状态下的全部未删除批次，按上传时间倒序。
+     * 用于按学生合并“每生取最新已确认批次”的成绩视图。
+     */
+    @Query("select g from EvaluationGradeImport g where g.academicYear = :academicYear "
+            + "and g.className = :className and g.term = :term and g.status = :status "
+            + "and (g.deleted is null or g.deleted = false) order by g.createdAt desc, g.id desc")
+    List<EvaluationGradeImport> findActiveAllByTermAndStatus(@Param("academicYear") String academicYear,
+                                                             @Param("className") String className,
+                                                             @Param("term") String term,
+                                                             @Param("status") GradeImportStatus status);
+
     /* ---------------- 兼容旧调用：统一只返回未删除批次 ---------------- */
 
     default List<EvaluationGradeImport> findByAcademicYearAndClassNameOrderByCreatedAtDescIdDesc(

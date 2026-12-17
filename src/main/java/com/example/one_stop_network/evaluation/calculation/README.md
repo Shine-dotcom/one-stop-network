@@ -6,7 +6,7 @@
 
 所有计算经 `evaluation_calculation_task` 任务表 + RabbitMQ 队列（`evaluation-calculation-tasks`，DirectExchange `evaluation-calculation`，消息体 taskId）+ `calculationExecutor` 线程池（核心4/最大8）异步执行，申报高峰不阻塞页面。状态：QUEUED(待排队)/RUNNING(执行中)/SUCCESS(成功)/FAILED(失败)/BLOCKED(完整性校验阻断)，`GET /api/evaluation/calculation/tasks` 可查。
 
-- 通道关闭（PERIOD_CLOSED 事件）：不立即计算。入队前完整性校验（`pendingCount` 统计 PENDING/REJECTED 残留）：`evaluation.calculation.pending-policy=block`（默认）则任务置 BLOCKED 并发管理员通知催办；`continue` 则照常（未审核不计分）。通过后入队 `scheduledAt=now+close-buffer-minutes(默认20分钟)` 的 FULL 任务，等待末尾提交落库。
+- 通道关闭（PERIOD_CLOSED 事件，手动关闭与到点自动关闭同一路径）：立即入队 FULL 全量计算，`scheduledAt=now+close-buffer-minutes`（默认 0 分钟，即关闭即算）。入队前完整性校验（`pendingCount` 统计 PENDING/IN_REVIEW/RETURNED 残留）：`evaluation.calculation.pending-policy=continue`（默认）照常计算（未审核不计分）；改为 `block` 时若仍有残留则任务置 BLOCKED 并发管理员通知催办。
 - 每日凌晨 `nightly-cron`（默认 02:00，上海时区）扫描前一自然日审计变更学生，按 scope 分组入队 INCREMENTAL_PREVIEW：只更新本人分数，名次保持旧值，等统一计算刷新。
 - STUDENT_CHANGED（复议/审核变更）→ RECONSIDERATION 局部重算。PERIOD_ARCHIVED 跳过。
 - 管理员手动：`POST /recalculate` 异步入队（学年/班级/学生三粒度，FULL 或 INCREMENTAL_PREVIEW），必须 `confirmed=true` 二次确认，先调 `GET /recalculate/preview` 看影响人数与风险；记录操作人、原因、范围审计。
@@ -23,6 +23,6 @@
 
 缓存按代次隔离：Hash 保存学生、学年、五项、总分及 participating 标注；ZSet 学号为 member 仅含参评学生，读取校验分数并计算同分竞赛名次；完整标志最后写入，缺失/损坏/精度歧义回 SQL 重建。`spring.rabbitmq.listener.simple.missing-queues-fatal=false` 保证本地无 RabbitMQ 时应用正常启动。
 
-配置：`evaluation.calculation.zone/nightly-cron(0 0 2 * * *)/close-buffer-minutes(20)/pending-policy(block)/max-attempts(3)/retry-base-delay-ms(30000)/dispatch-scan-ms(20000)/lock-seconds(60)/archive-days(30)/queue`。
+配置：`evaluation.calculation.zone/nightly-cron(0 0 2 * * *)/close-buffer-minutes(0)/pending-policy(continue)/max-attempts(3)/retry-base-delay-ms(30000)/dispatch-scan-ms(20000)/lock-seconds(60)/archive-days(30)/queue`。
 
 已知边界：任务队列为内存投递+SQL状态恢复，非持久 outbox（宕机窗口内已提交未投递由扫描器补偿）；退避无抖动；超大班一次内存批次未分页；通知无外部推送；跨 Redis/SQL 无 fencing 协议（数据库事务/行锁/乐观版本保证不发布部分结果）。
